@@ -632,6 +632,7 @@ class Recorder:
                 "segment_seconds": self.config.segment_seconds,
                 "crf": self.config.crf,
                 "fps": self.config.fps,
+                "still_interval_seconds": self.config.still_interval_seconds,
             }
         snap["gaps_today"] = len(self.gaps_today())
         return snap

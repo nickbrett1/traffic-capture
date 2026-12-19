@@ -47,7 +47,13 @@ code{font-size:.92em;background:var(--bg-sunken);border:1px solid var(--line);bo
 mark{background:var(--mark-bg);color:var(--mark);border-radius:2px;padding:0 1px}
 @media (max-width:600px){body{font-size:12.5px}}
 /* traffic-capture status page */
-.topbar{position:sticky;top:0;z-index:10;background:var(--bg-overlay);border-bottom:1px solid var(--line);padding:calc(10px + var(--safe-top)) 0 10px}
+.codings{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:8px}
+.coding{padding:10px 12px}
+.coding .micro{margin-bottom:4px}
+.coding p{margin:0;color:var(--ink-dim);font-size:12px}
+.coding code{white-space:nowrap}
+.topbar{position:sticky;top:0;z-index:10;background:var(--bg-overlay);border-bottom:1px solid var(--line);padding-top:var(--safe-top)}
+.topbar .wrap{padding-top:10px;padding-bottom:10px}
 .bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .wordmark{font-weight:600;letter-spacing:-.005em;color:var(--ink-strong)}
 .wrap{max-width:68rem;margin:0 auto;padding:16px calc(16px + var(--safe-right)) calc(24px + var(--safe-bottom)) calc(16px + var(--safe-left))}
@@ -105,6 +111,15 @@ MANIFEST = json.dumps(
 )
 
 
+def _fmt_interval(seconds: float) -> str:
+    if seconds >= 3600 and seconds % 3600 == 0:
+        h = int(seconds // 3600)
+        return f"{h} h"
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{int(seconds // 60)} min"
+    return f"{seconds:g} s"
+
+
 def render_status_page(snap: dict) -> str:
     now = snap["now"]
     mid = datetime.fromtimestamp(now, tz=UTC)
@@ -157,8 +172,15 @@ def render_status_page(snap: dict) -> str:
         ("Disk free", _esc(f"{free_text} ({disk_guard})")),
         ("Gaps today", _esc(snap["gaps_today"])),
         ("Last gap", _esc(gap_text)),
-        ("Newest still", _esc(still_ts or "none")),
-        ("Config", _esc(f"{snap['fps']} fps, CRF {snap['crf']}, segment {snap['segment_seconds']} s")),
+        ("Newest full-frame still", _esc(still_ts or "none")),
+        (
+            "Config",
+            _esc(
+                f"{snap['fps']} fps, CRF {snap['crf']}, "
+                f"segment {snap['segment_seconds']} s, "
+                f"stills every {_fmt_interval(snap.get('still_interval_seconds', 3600.0))}"
+            ),
+        ),
     ]
     rows_html = "\n".join(
         f'<tr><th>{_esc(k)}</th><td class="val">{v}</td></tr>' for k, v in rows
@@ -195,14 +217,25 @@ def render_status_page(snap: dict) -> str:
 </header>
 <main class="wrap">
 <p class="lede">Highway traffic recorder</p>
-<p class="sub-lede">Live status of the ustreamer stream on tiny and the segments written to ryzen.</p>
+<p class="sub-lede">Live status of the ustreamer stream on tiny and the two things it writes to ryzen: a rolling video of the road band, plus full-frame stills to prove the camera has not moved.</p>
+<h2 class="section-title">Two codings</h2>
+<div class="codings">
+<div class="card coding">
+<div class="micro">1 · Traffic stream — video</div>
+<p><code>segments/YYYY/MM/DD/*.mp4</code> — road-band crop of the 4K frame (rows 940–1480 → 3840×540), 5 fps, H.264 CRF {snap['crf']}, in {_fmt_interval(float(snap['segment_seconds']))} segments, with a per-frame <code>.jsonl</code> sidecar and a <code>.json</code> manifest. This is what the detector is re-run over.</p>
+</div>
+<div class="card coding">
+<div class="micro">2 · Placement check — full-frame stills</div>
+<p><code>stills/YYYY/MM/DD/*.jpg</code> — the whole 3840×2160 frame downscaled to 1920×1080 JPEG, one every {_esc(_fmt_interval(snap.get('still_interval_seconds', 3600.0)))}. Not cropped, so the fixed landmarks below the road band stay visible and camera aim/placement can be checked.</p>
+</div>
+</div>
 <h2 class="section-title">Recorder</h2>
 <div class="card">
 <table class="stats">
 {rows_html}
 </table>
 </div>
-<h2 class="section-title">Newest still</h2>
+<h2 class="section-title">Newest full-frame still (placement check)</h2>
 <div class="card still">
 {img_html}
 </div>

@@ -258,6 +258,8 @@ def test_http_surface(tmp_path):
         assert s.status_code == 200
         assert "text/html" in s.headers["content-type"]
         assert "Recording" in s.text
+        assert "Two codings" in s.text
+        assert "Placement check" in s.text
         # house style tokens + iOS/PWA icon wiring
         assert "--bg:#0b1220" in s.text
         assert 'rel="apple-touch-icon" href="/apple-touch-icon.png"' in s.text
