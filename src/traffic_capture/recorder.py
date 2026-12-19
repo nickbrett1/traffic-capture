@@ -431,17 +431,31 @@ class Recorder:
                         total_bytes += f.stat().st_size
             except OSError:
                 pass
+        # Whole dataset footprint: segments plus guard/stream/stills outputs.
+        out_root = Path(c.output_dir)
+        dataset_bytes = 0
+        for sub in ("guard", "stream", "stills"):
+            sub_dir = out_root / sub
+            if sub_dir.is_dir():
+                for f in sub_dir.rglob("*"):
+                    if f.is_file():
+                        try:
+                            dataset_bytes += f.stat().st_size
+                        except OSError:
+                            pass
+        dataset_bytes += total_bytes
         oldest = days[0] if days else None
         newest = days[-1] if days else None
         span = (newest - oldest).days + 1 if days else 0
         target = c.retention_days
-        marker = Path(c.output_dir) / f".retention_full_{target}d"
+        marker = out_root / f".retention_full_{target}d"
         info = {
             "day_count": len(days),
             "oldest_day": oldest.isoformat() if oldest else None,
             "newest_day": newest.isoformat() if newest else None,
             "span_days": span,
             "bytes": total_bytes,
+            "dataset_bytes": dataset_bytes,
             "target_days": target,
             "alerted": marker.exists() if target > 0 else False,
             "scanned_at": iso_ms(time.time()),

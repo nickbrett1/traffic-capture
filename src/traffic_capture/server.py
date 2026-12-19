@@ -178,6 +178,31 @@ def _fmt_interval(seconds: float) -> str:
     return f"{seconds:g} s"
 
 
+def _disk_cell(snap: dict, extrap_gb_day: float) -> str:
+    """Dataset footprint, free space, and projected 90-day steady-state size."""
+    free = snap.get("disk_free_gb")
+    if free is None:
+        return _esc("unknown")
+    ret = snap.get("retention") or {}
+    parts = []
+    ds_bytes = ret.get("dataset_bytes")
+    if ds_bytes is None:
+        ds_bytes = ret.get("bytes")
+    if ds_bytes is not None:
+        parts.append(f"{_fmt_bytes(int(ds_bytes))} used by this dataset")
+    parts.append(f"{free:.1f} GB free")
+    target = int(snap.get("retention_days") or 0)
+    if target > 0 and extrap_gb_day > 0:
+        steady_gb = extrap_gb_day * target
+        est = f"~{extrap_gb_day:.1f} GB/day → ~{steady_gb:.0f} GB at {target}-day steady state"
+        if steady_gb <= free:
+            est += " (fits)"
+        else:
+            est += f" (exceeds free by ~{steady_gb - free:.0f} GB)"
+        parts.append(est)
+    return _esc(" — ".join(parts))
+
+
 def _retention_cell(snap: dict) -> str:
     """Progress bar + summary of retained days against the retention target."""
     target = int(snap.get("retention_days") or 0)
@@ -201,8 +226,6 @@ def _retention_cell(snap: dict) -> str:
         except ValueError:
             oldest_fmt = oldest
         text += f" — oldest {oldest_fmt}"
-    if ret.get("bytes") is not None:
-        text += f" — {_fmt_bytes(int(ret['bytes']))} retained"
     return f"{bar} {_esc(text)}"
 
 
@@ -238,14 +261,7 @@ def render_status_page(snap: dict) -> str:
     else:
         cur_text = "none"
 
-    free = snap["disk_free_gb"]
-    total = snap.get("disk_total_gb")
-    if free is None:
-        disk_text = "unknown"
-    elif total is not None:
-        disk_text = f"{free:.1f} GB free of {total:.1f} GB"
-    else:
-        disk_text = f"{free:.1f} GB free"
+    disk_text = _disk_cell(snap, extrap_gb_day)
 
     last_gap = snap.get("last_gap")
     if last_gap:
