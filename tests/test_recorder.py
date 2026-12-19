@@ -718,8 +718,7 @@ def test_retention_progress_in_snapshot(tmp_path):
         )
     )
     for n in range(3):
-        d = _mk_day(out, today - timedelta(days=n), nbytes=300)
-        (d / f"2026121{n}T000000Z.mp4").write_bytes(b"x" * 10)
+        _mk_day(out, today - timedelta(days=n), nbytes=300)  # writes seg.mp4
     rec._prune_once(time.time())
     snap = rec.snapshot()
     ret = snap["retention"]
