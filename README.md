@@ -35,6 +35,26 @@ This project includes the following capabilities:
    pytest -v
    ```
 
+## Recorder
+
+`python -m traffic_capture` pulls the 4K MJPEG stream from tiny (`http://tiny:8080/stream`)
+on ryzen and writes to `/datasets/highway-traffic`:
+
+- **Traffic stream**: `segments/YYYY/MM/DD/YYYYMMDDTHHMMSSZ.mp4` — road-band crop
+  (rows 940–1480 → 3840×540), 5 fps, H.264 CRF 32, 10-minute segments, with a
+  per-frame `.jsonl` sidecar and a `.json` manifest completion marker.
+- **Camera-position guard** (replaces the old scheduled stills): an in-process check on
+  the full frame every `CAPTURE_GUARD_INTERVAL_SECONDS` (default 3600). The first good
+  frame is saved as `guard/reference.jpg`; each check template-matches two locked
+  landmarks (R2, L1, below the road band) against it and computes the drift in
+  1920×1080 guard-frame pixels. Drift over `CAPTURE_GUARD_TOLERANCE_PX` (default 8) sets
+  `moved`, writes one evidence still to `guard/trips/`, and POSTs to ntfy
+  (`CAPTURE_NTFY_URL`, topic `CAPTURE_NTFY_TOPIC`, default `nick-traffic-capture-9831`)
+  on transition. `guard/latest.jpg` is a rolling full frame (overwritten each check) served
+  at `/latest.jpg`. Normal operation archives no stills.
+- **HTTP**: `/healthz` (200/503; includes a `guard` object, never 503 for a moved camera),
+  `/status` (house-styled status page, meta-refresh 10 s).
+
 ## Secret scanning
 
 Every commit is scanned for credentials by `gitleaks`, and CI scans the

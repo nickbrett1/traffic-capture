@@ -1,11 +1,13 @@
-"""The recorder: pulls the MJPEG stream and writes H.264 segments + JPEG stills.
+"""The recorder: pulls the MJPEG stream, writes H.264 segments + runs the guard.
 
 Layout under CAPTURE_OUTPUT_DIR (/datasets/highway-traffic):
 
     segments/YYYY/MM/DD/YYYYMMDDTHHMMSSZ.mp4     # 3840x540, 5 fps, libx264
     segments/YYYY/MM/DD/YYYYMMDDTHHMMSSZ.jsonl   # per-frame arrivals (sidecar)
     segments/YYYY/MM/DD/YYYYMMDDTHHMMSSZ.json    # manifest (completion marker)
-    stills/YYYY/MM/DD/YYYYMMDDTHHMMSSZ.jpg       # full scene, 1920x1080
+    guard/reference.jpg                          # baseline full frame (1920x1080)
+    guard/latest.jpg                             # rolling full frame, overwritten
+    guard/trips/YYYYMMDDTHHMMSSZ.jpg             # evidence, only on a trip
 
 Files are written as *.tmp and renamed on close; the manifest is renamed last,
 so a segment with a .json manifest is complete.
@@ -20,10 +22,20 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
 from .config import Config
+from .guard import (
+    check_frame,
+    decode_image,
+    save_jpeg,
+    to_gray,
+    write_evidence,
+)
 from .mjpeg import MjpegStream, StreamError
 
 log = logging.getLogger("traffic_capture.recorder")
@@ -97,52 +109,87 @@ class Recorder:
         self.bytes_today = 0
         self.segments_today = 0
         self.disk_free_gb: float | None = None
-        self.latest_still_path: str | None = None
+        self.latest_frame_path: str | None = None
+
+        # Camera-position guard state.
+        self._guard_info: dict = {
+            "state": "unknown",
+            "drift_px": None,
+            "checked_at": None,
+            "landmark": None,
+            "landmarks": {},
+            "tolerance_px": config.guard_tolerance_px,
+            "interval_seconds": config.guard_interval_seconds,
+            "enabled": config.guard_enabled,
+            "reference_at": None,
+        }
+        self._guard_busy = False
+        self._guard_next_check_wall = 0.0
+        self._guard_prev_state = "unknown"
+        self._guard_last_alert_wall = 0.0
+        self._guard_ref_gray = None
+        self._guard_ref_img = None
+        self._guard_executor: ThreadPoolExecutor | None = None
 
         self._last_slot: int = -1
-        self._last_still_slot: int = -1
 
         self.segments_dir = Path(config.output_dir) / "segments"
-        self.stills_dir = Path(config.output_dir) / "stills"
+        self.guard_dir = Path(config.output_dir) / "guard"
+        self.guard_trips_dir = self.guard_dir / "trips"
+        self.guard_reference_path = self.guard_dir / "reference.jpg"
+        self.guard_latest_path = self.guard_dir / "latest.jpg"
 
     # ---- lifecycle -----------------------------------------------------
 
     def start(self) -> None:
         self.segments_dir.mkdir(parents=True, exist_ok=True)
-        self.stills_dir.mkdir(parents=True, exist_ok=True)
+        self.guard_dir.mkdir(parents=True, exist_ok=True)
+        self.guard_trips_dir.mkdir(parents=True, exist_ok=True)
         self._seed_from_disk()
+        if self.config.guard_enabled:
+            self._guard_executor = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="guard"
+            )
         self.thread.start()
 
     def stop(self) -> None:
         self.stop_event.set()
         self.thread.join(timeout=30)
+        if self._guard_executor is not None:
+            self._guard_executor.shutdown(wait=False, cancel_futures=True)
 
     def _seed_from_disk(self) -> None:
-        """Seed today's counters and the latest still from existing files."""
+        """Seed today's counters and load the guard reference / rolling frame."""
         now = time.time()
         y, m, d = day_parts(now)
-        day_dirs = [self.segments_dir / y / m / d, self.stills_dir / y / m / d]
+        ddir = self.segments_dir / y / m / d
         total = 0
         segments = 0
-        for ddir in day_dirs:
-            if not ddir.is_dir():
-                continue
+        if ddir.is_dir():
             for p in ddir.iterdir():
                 if not p.is_file():
                     continue
                 total += p.stat().st_size
                 if p.suffix == ".mp4":
                     segments += 1
-        latest: Path | None = None
-        if self.stills_dir.is_dir():
-            for p in self.stills_dir.rglob("*.jpg"):
-                if latest is None or p.name > latest.name:
-                    latest = p
         with self.lock:
             self.bytes_today = total
             self.segments_today = segments
-            if latest is not None:
-                self.latest_still_path = str(latest)
+            if self.guard_latest_path.exists():
+                self.latest_frame_path = str(self.guard_latest_path)
+        # Load the existing reference (never auto-recapture it).
+        if self.config.guard_enabled and self.guard_reference_path.exists():
+            try:
+                w, h = self.config.guard_frame_width, self.config.guard_frame_height
+                img = decode_image(self.guard_reference_path.read_bytes(), w, h)
+                self._guard_ref_img = img
+                self._guard_ref_gray = to_gray(img)
+                with self.lock:
+                    self._guard_info["reference_at"] = iso_ms(
+                        self.guard_reference_path.stat().st_mtime
+                    )
+            except Exception as exc:  # noqa: BLE001 - corrupt reference must not stop the recorder
+                log.warning("guard reference load failed: %s", exc)
         self._update_disk_free()
 
     # ---- gaps ----------------------------------------------------------
@@ -290,11 +337,8 @@ class Recorder:
         with self.lock:
             self.last_frame_wall = wall
 
-        # Stills every N seconds, independent of the segment.
-        still_slot = int(wall / self.config.still_interval_seconds)
-        if still_slot > self._last_still_slot:
-            self._last_still_slot = still_slot
-            self._write_still(frame.data, wall)
+        # The camera-position guard runs off the frame-reading thread.
+        self._maybe_schedule_guard(frame.data, wall)
 
         fps = self.config.fps
         slot = int(wall * fps)
@@ -524,71 +568,188 @@ class Recorder:
                 # Nothing was captured between segment start and this failure.
                 self._open_gap(reason, seg.start_wall)
 
-    # ---- stills --------------------------------------------------------
+    # ---- camera-position guard ----------------------------------------
 
-    def _write_still(self, jpeg: bytes, wall: float) -> None:
-        c = self.config
-        y, m, d = day_parts(wall)
-        day_dir = self.stills_dir / y / m / d
-        try:
-            day_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            log.warning("still dir create failed: %s", exc)
+    def _maybe_schedule_guard(self, jpeg: bytes, wall: float) -> None:
+        """Hand a copy of this frame to the guard worker, never overlapping."""
+        if not self.config.guard_enabled:
             return
-        out = day_dir / (segment_stamp(wall) + ".jpg")
-        tmp = day_dir / (segment_stamp(wall) + ".jpg.tmp")
-        args = [
-            c.ffmpeg_bin,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "mjpeg",
-            "-i",
-            "pipe:0",
-            "-frames:v",
-            "1",
-            "-vf",
-            f"scale={c.still_width}:{c.still_height}",
-            "-c:v",
-            "mjpeg",
-            "-q:v",
-            str(c.still_quality),
-            "-f",
-            "image2",
-            str(tmp),
-        ]
-        try:
-            proc = subprocess.run(
-                args,
-                input=jpeg,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                timeout=30,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            log.warning("still ffmpeg failed: %s", exc)
-            return
-        if proc.returncode != 0 or not tmp.exists():
-            log.warning(
-                "still ffmpeg rc=%s: %s",
-                proc.returncode,
-                (proc.stderr or b"").decode("utf-8", "replace")[-300:],
-            )
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            return
-        try:
-            os.replace(tmp, out)
-            size = out.stat().st_size
-        except OSError as exc:
-            log.warning("still rename failed: %s", exc)
+        ex = self._guard_executor
+        if ex is None:
             return
         with self.lock:
-            self.latest_still_path = str(out)
+            if self._guard_busy or wall < self._guard_next_check_wall:
+                return
+            self._guard_busy = True
+            self._guard_next_check_wall = wall + self.config.guard_interval_seconds
+        try:
+            ex.submit(self._run_guard_check, jpeg, wall)
+        except RuntimeError:
+            with self.lock:
+                self._guard_busy = False
+
+    def _run_guard_check(self, jpeg: bytes, wall: float) -> None:
+        try:
+            c = self.config
+            w, h = c.guard_frame_width, c.guard_frame_height
+            img = decode_image(jpeg, w, h)
+
+            if self._guard_ref_gray is None:
+                # First good frame: establish the baseline. Re-capturing the
+                # reference is a deliberate human act (delete reference.jpg).
+                save_jpeg(img, self.guard_reference_path, quality=c.guard_frame_quality)
+                self._write_guard_latest(img)
+                ref_gray = to_gray(img)
+                checked_at = iso_ms(time.time())
+                with self.lock:
+                    self._guard_ref_img = img
+                    self._guard_ref_gray = ref_gray
+                    self._guard_info.update(
+                        state="ok",
+                        drift_px=0.0,
+                        checked_at=checked_at,
+                        landmark=None,
+                        landmarks={},
+                        reference_at=checked_at,
+                    )
+                    self._guard_prev_state = "ok"
+                log.info("guard reference captured: %s", self.guard_reference_path)
+                return
+
+            frame_gray = to_gray(img)
+            self._write_guard_latest(img)
+            res = check_frame(
+                self._guard_ref_gray,
+                frame_gray,
+                w,
+                h,
+                c.guard_tolerance_px,
+            )
+            now = time.time()
+            checked_at = iso_ms(now)
+            with self.lock:
+                prev = self._guard_prev_state
+                self._guard_info.update(
+                    state=res["state"],
+                    drift_px=res["drift_px"],
+                    checked_at=checked_at,
+                    landmark=res["landmark"],
+                    landmarks=res["landmarks"],
+                )
+                self._guard_prev_state = res["state"]
+            log.info(
+                "guard check: state=%s drift_px=%s landmark=%s",
+                res["state"],
+                res["drift_px"],
+                res["landmark"],
+            )
+            evidence = None
+            if res["state"] == "moved" and (
+                prev != "moved"
+                or now - self._guard_last_alert_wall >= 6 * 3600
+            ):
+                # One evidence still per trip (and at most one refresh per 6 h
+                # while the camera stays moved), not one per hourly check.
+                evidence = self._write_trip_evidence(img, now)
+            self._maybe_alert(res, prev, checked_at, evidence, now)
+        except Exception as exc:  # noqa: BLE001 - the guard must never break recording
+            log.warning("guard check failed: %s", exc)
+            with self.lock:
+                self._guard_next_check_wall = min(
+                    self._guard_next_check_wall,
+                    time.time() + min(self.config.guard_interval_seconds, 60.0),
+                )
+        finally:
+            with self.lock:
+                self._guard_busy = False
+
+    def _write_guard_latest(self, img) -> None:
+        try:
+            size = save_jpeg(
+                img, self.guard_latest_path, quality=self.config.guard_frame_quality
+            )
+        except OSError as exc:
+            log.warning("guard latest jpg failed: %s", exc)
+            return
+        with self.lock:
+            self.latest_frame_path = str(self.guard_latest_path)
             self.bytes_today += size
+
+    def _write_trip_evidence(self, img, wall: float) -> str | None:
+        if self._guard_ref_img is None:
+            return None
+        stamp = segment_stamp(wall)
+        path = self.guard_trips_dir / f"{stamp}.jpg"
+        try:
+            size = write_evidence(self._guard_ref_img, img, path, note=iso_ms(wall))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("guard evidence write failed: %s", exc)
+            return None
+        with self.lock:
+            self.bytes_today += size
+        return f"guard/trips/{path.name}"
+
+    def _maybe_alert(
+        self,
+        res: dict,
+        prev_state: str,
+        checked_at: str,
+        evidence_path: str | None,
+        wall: float,
+    ) -> None:
+        c = self.config
+        state = res["state"]
+        title = None
+        priority = "default"
+        if state == "moved" and c.guard_alert_on_trip:
+            if prev_state != "moved":
+                title = "traffic-capture: camera moved"
+                priority = "high"
+            elif wall - self._guard_last_alert_wall >= 6 * 3600:
+                # Still moved: re-alert at most once every 6 h.
+                title = "traffic-capture: camera still moved"
+                priority = "high"
+        elif state == "ok" and prev_state == "moved":
+            title = "traffic-capture: camera back in place"
+            priority = "low"
+        if title is None:
+            return
+        drift = res["drift_px"]
+        drift_text = "n/a" if drift is None else f"{drift:.1f} px"
+        body = (
+            f"Camera guard state: {state}; drift {drift_text} at "
+            f"{res['landmark'] or 'n/a'} (tolerance {c.guard_tolerance_px:g} px, "
+            f"unit = guard frame {c.guard_frame_width}x{c.guard_frame_height} pixels); "
+            f"checked_at {checked_at}."
+        )
+        if evidence_path:
+            body += f" Evidence still: {evidence_path}."
+        body += " Status: http://ryzen:8860/status"
+        sent = self._ntfy(title, priority, body)
+        if sent:
+            self._guard_last_alert_wall = wall
+
+    def _ntfy(self, title: str, priority: str, body: str) -> bool:
+        c = self.config
+        url = c.ntfy_url.rstrip("/") + "/" + urllib.parse.quote(c.ntfy_topic, safe="")
+        req = urllib.request.Request(
+            url,
+            data=body.encode("utf-8"),
+            method="POST",
+            headers={
+                "Title": title,
+                "Priority": priority,
+                "Content-Type": "text/plain; charset=utf-8",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+        except Exception as exc:  # noqa: BLE001 - network failure never breaks the guard
+            log.warning("ntfy post failed (%s): %s", title, exc)
+            return False
+        log.info("ntfy alert sent: %s", title)
+        return True
 
     # ---- state snapshot for the HTTP server ---------------------------
 
@@ -628,11 +789,14 @@ class Recorder:
                 "stopped_reason": self.stopped_reason,
                 "disk_free_gb": self.disk_free_gb,
                 "min_free_gb": self.config.min_free_gb,
-                "latest_still_path": self.latest_still_path,
+                "latest_frame_path": self.latest_frame_path,
                 "segment_seconds": self.config.segment_seconds,
                 "crf": self.config.crf,
                 "fps": self.config.fps,
-                "still_interval_seconds": self.config.still_interval_seconds,
+                "guard": {
+                    **self._guard_info,
+                    "landmarks": dict(self._guard_info.get("landmarks") or {}),
+                },
             }
         snap["gaps_today"] = len(self.gaps_today())
         return snap

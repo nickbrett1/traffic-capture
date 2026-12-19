@@ -75,7 +75,7 @@ def _start_mjpeg_server(frames: _Frames, port: int = 0) -> tuple[ThreadingHTTPSe
     return server, server.server_address[1]
 
 
-def test_records_segments_stills_and_status(tmp_path):
+def test_records_segments_and_status(tmp_path):
     frames = _Frames()
     server, port = _start_mjpeg_server(frames)
     config = Config(
@@ -85,7 +85,7 @@ def test_records_segments_stills_and_status(tmp_path):
         min_free_gb=0.001,
         fps=5,
         crf=26,
-        still_interval_seconds=0.5,
+        guard_enabled=False,
         stall_timeout_seconds=2.0,
         reconnect_backoff_seconds=0.2,
         ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
@@ -131,9 +131,8 @@ def test_records_segments_stills_and_status(tmp_path):
         # max rate: no more than 5 fps over the segment duration
         if m["duration_s"] > 0:
             assert len(lines) <= 5 * m["duration_s"] + 2
-    stills = sorted((out / "stills").rglob("*.jpg"))
-    assert len(stills) >= 3
-    assert snap["latest_still_path"].endswith(".jpg")
+    # scheduled stills are gone: no stills/ dir written by the recorder
+    assert not (out / "stills").exists()
 
 
 def test_stream_loss_records_gap_and_new_segment(tmp_path):
@@ -146,7 +145,7 @@ def test_stream_loss_records_gap_and_new_segment(tmp_path):
         min_free_gb=0.001,
         stall_timeout_seconds=0.6,
         reconnect_backoff_seconds=0.1,
-        still_interval_seconds=0.5,
+        guard_enabled=False,
         ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
     )
     rec = Recorder(config)
@@ -220,13 +219,18 @@ def test_disk_guard_stops_recording(tmp_path):
 
 
 def test_http_surface(tmp_path):
-    frames = _Frames()
+    frames = _JpegFrames(_guard_jpeg())
     server, port = _start_mjpeg_server(frames)
     config = Config(
         source_url=f"http://127.0.0.1:{port}",
         output_dir=str(tmp_path / "out"),
         min_free_gb=0.001,
-        still_interval_seconds=0.4,
+        guard_enabled=True,
+        guard_interval_seconds=1.0,
+        guard_frame_width=960,
+        guard_frame_height=540,
+        guard_frame_quality=80,
+        ntfy_url="http://127.0.0.1:1",
         ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
     )
     rec = Recorder(config)
@@ -254,12 +258,14 @@ def test_http_surface(tmp_path):
         assert h.status_code == 200
         j = h.json()
         assert j["ok"] is True and j["recording"] is True
+        assert j["guard"]["state"] in ("unknown", "ok")
         s = httpx.get(base + "/status")
         assert s.status_code == 200
         assert "text/html" in s.headers["content-type"]
         assert "Recording" in s.text
-        assert "Two codings" in s.text
-        assert "Placement check" in s.text
+        assert "What is recorded" in s.text
+        assert "Camera position guard" in s.text
+        assert "/latest.jpg" in s.text
         # house style tokens + iOS/PWA icon wiring
         assert "--bg:#0b1220" in s.text
         assert 'rel="apple-touch-icon" href="/apple-touch-icon.png"' in s.text
@@ -287,3 +293,185 @@ def test_http_surface(tmp_path):
         frames.running = False
         server.shutdown()
         server.server_close()
+
+
+# ---- camera-position guard ------------------------------------------------
+
+
+def _guard_jpeg(shift_x: int = 0, shift_y: int = 0) -> bytes:
+    """Synthetic 960x540 full frame with noise texture and distinct landmarks."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    rng = np.random.default_rng(7)
+    arr = rng.integers(0, 256, size=(540, 960), dtype=np.uint8)
+    # A structured blob at each landmark so a shifted copy still matches.
+    for cx, cy in ((796, 374), (272, 370)):
+        arr[cy - 40 : cy + 40, cx - 40 : cx + 40] = 200
+    if shift_x or shift_y:
+        arr = np.roll(np.roll(arr, shift_y, axis=0), shift_x, axis=1)
+    img = Image.fromarray(arr, mode="L")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+class _JpegFrames(_Frames):
+    """Fake ustreamer serving one valid full-frame JPEG (swappable)."""
+
+    def __init__(self, jpeg: bytes) -> None:
+        super().__init__()
+        self.jpeg = jpeg
+        self._part: bytes | None = None
+        self._part_for: bytes | None = None
+
+    def part(self, n: int) -> bytes:
+        if self._part is None or self._part_for != self.jpeg:
+            jpeg = self.jpeg
+            header = (
+                "--boundarydonotcross\r\n"
+                "Content-Type: image/jpeg\r\n"
+                f"Content-Length: {len(jpeg)}\r\n"
+                f"X-Timestamp: {time.time():.6f}\r\n"
+                "\r\n"
+            ).encode()
+            self._part = header + jpeg
+            self._part_for = jpeg
+        return self._part
+
+
+def test_guard_detects_shifted_frame():
+    import numpy as np
+
+    from traffic_capture.guard import check_frame
+
+    rng = np.random.default_rng(3)
+    ref = rng.integers(0, 256, size=(1080, 1920)).astype(np.float64)
+    ok = check_frame(ref, ref.copy(), 1920, 1080, tolerance_px=8)
+    assert ok["state"] == "ok"
+    assert ok["drift_px"] == 0.0
+
+    # Shift the frame by (10, -6) px: drift = hypot(10, 6) = 11.66 px.
+    shifted = np.roll(np.roll(ref, -6, axis=0), 10, axis=1)
+    moved = check_frame(ref, shifted, 1920, 1080, tolerance_px=8)
+    assert moved["state"] == "moved"
+    assert abs(moved["drift_px"] - (10**2 + 6**2) ** 0.5) < 0.05
+
+    # A blank frame cannot be matched: unmatched, not moved.
+    blank = np.zeros_like(ref)
+    unmatched = check_frame(ref, blank, 1920, 1080, tolerance_px=8)
+    assert unmatched["state"] == "unmatched"
+
+
+def test_guard_trip_alerts_once_and_healthz_stays_200(tmp_path):
+    import httpx
+
+    alerts: list[dict] = []
+
+    class NtfyHandler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(n).decode("utf-8") if n else ""
+            alerts.append(
+                {
+                    "path": self.path,
+                    "title": self.headers.get("Title"),
+                    "priority": self.headers.get("Priority"),
+                    "body": body,
+                }
+            )
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    ntfy = ThreadingHTTPServer(("127.0.0.1", 0), NtfyHandler)
+    ntfy.daemon_threads = True
+    threading.Thread(target=ntfy.serve_forever, daemon=True).start()
+    ntfy_port = ntfy.server_address[1]
+
+    frames = _JpegFrames(_guard_jpeg())
+    server, port = _start_mjpeg_server(frames)
+    config = Config(
+        source_url=f"http://127.0.0.1:{port}",
+        output_dir=str(tmp_path / "out"),
+        segment_seconds=60,
+        min_free_gb=0.001,
+        stall_timeout_seconds=2.0,
+        reconnect_backoff_seconds=0.2,
+        ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
+        guard_enabled=True,
+        guard_interval_seconds=0.2,
+        guard_tolerance_px=8.0,
+        guard_frame_width=960,
+        guard_frame_height=540,
+        guard_frame_quality=80,
+        ntfy_url=f"http://127.0.0.1:{ntfy_port}",
+        ntfy_topic="test-topic",
+    )
+    rec = Recorder(config)
+    rec.start()
+    httpd = make_server("127.0.0.1", 0, rec)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        # Wait for the reference bootstrap and a baseline ok check.
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            g = rec.snapshot()["guard"]
+            if g["state"] == "ok" and g["reference_at"]:
+                break
+            time.sleep(0.1)
+        assert rec.snapshot()["guard"]["state"] == "ok"
+        out = tmp_path / "out"
+        assert (out / "guard" / "reference.jpg").exists()
+        assert (out / "guard" / "latest.jpg").exists()
+        assert list((out / "guard" / "trips").glob("*.jpg")) == []
+
+        # Move the camera: shift the full frame 12 px right, 5 px down.
+        frames.jpeg = _guard_jpeg(shift_x=12, shift_y=5)
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            snap = rec.snapshot()
+            if snap["guard"]["state"] == "moved":
+                break
+            time.sleep(0.1)
+        assert snap["guard"]["state"] == "moved"
+        assert snap["guard"]["drift_px"] > 8.0
+
+        # Exactly one alert on transition, even over several moved checks.
+        time.sleep(0.8)
+        assert len(alerts) == 1
+        assert alerts[0]["path"] == "/test-topic"
+        assert alerts[0]["title"] == "traffic-capture: camera moved"
+        assert alerts[0]["priority"] == "high"
+        assert "guard/trips/" in alerts[0]["body"]
+        trips = sorted((out / "guard" / "trips").glob("*.jpg"))
+        assert len(trips) == 1
+
+        # /healthz stays 200 with the guard object; /status shows the guard row.
+        h = httpx.get(base + "/healthz")
+        assert h.status_code == 200
+        body = h.json()
+        assert body["ok"] is True
+        assert body["guard"]["state"] == "moved"
+        assert body["guard"]["drift_px"] is not None
+        assert body["guard"]["checked_at"] is not None
+        st = httpx.get(base + "/status")
+        assert st.status_code == 200
+        assert "Camera position guard" in st.text
+        lj = httpx.get(base + "/latest.jpg")
+        assert lj.status_code == 200 and lj.headers["content-type"] == "image/jpeg"
+    finally:
+        httpd.shutdown()
+        rec.stop()
+        frames.running = False
+        server.shutdown()
+        server.server_close()
+        ntfy.shutdown()
+        ntfy.server_close()

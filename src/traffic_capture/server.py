@@ -111,6 +111,14 @@ MANIFEST = json.dumps(
 )
 
 
+def iso_mtime(path: str) -> str:
+    try:
+        dt = datetime.fromtimestamp(Path(path).stat().st_mtime, tz=UTC)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except OSError:
+        return "n/a"
+
+
 def _fmt_interval(seconds: float) -> str:
     if seconds >= 3600 and seconds % 3600 == 0:
         h = int(seconds // 3600)
@@ -157,8 +165,20 @@ def render_status_page(snap: dict) -> str:
         gap_text = "none"
 
     still_ts = ""
-    if snap.get("latest_still_path"):
-        still_ts = Path(snap["latest_still_path"]).stem
+    if snap.get("latest_frame_path"):
+        still_ts = f"rolling frame at {iso_mtime(snap['latest_frame_path'])}"
+
+    guard = snap.get("guard") or {}
+    g_state = guard.get("state") or "unknown"
+    g_cls = {"ok": "ok", "moved": "bad", "unmatched": "warn"}.get(g_state, "")
+    g_drift = guard.get("drift_px")
+    g_parts = [g_state]
+    if g_drift is not None:
+        g_parts.append(f"drift {g_drift:.1f} px at {guard.get('landmark') or 'n/a'}")
+    if guard.get("checked_at"):
+        g_parts.append(f"checked {guard['checked_at']}")
+    g_parts.append(f"tolerance {guard.get('tolerance_px', snap.get('guard_tolerance_px', 8)):g} px")
+    g_text = " · ".join(g_parts)
 
     rows = [
         ("Recording", f'<span class="pill {pill_cls}">{_esc(rec_text)}</span>'),
@@ -172,13 +192,18 @@ def render_status_page(snap: dict) -> str:
         ("Disk free", _esc(f"{free_text} ({disk_guard})")),
         ("Gaps today", _esc(snap["gaps_today"])),
         ("Last gap", _esc(gap_text)),
-        ("Newest full-frame still", _esc(still_ts or "none")),
+        (
+            "Camera position guard",
+            f'<span class="pill {g_cls}">{_esc(g_state)}</span> '
+            f'<span class="hint">{_esc(g_text)}</span>',
+        ),
+        ("Latest full frame (rolling)", _esc(still_ts or "none")),
         (
             "Config",
             _esc(
                 f"{snap['fps']} fps, CRF {snap['crf']}, "
                 f"segment {snap['segment_seconds']} s, "
-                f"stills every {_fmt_interval(snap.get('still_interval_seconds', 3600.0))}"
+                f"guard every {_fmt_interval(guard.get('interval_seconds', 3600.0))}"
             ),
         ),
     ]
@@ -186,9 +211,9 @@ def render_status_page(snap: dict) -> str:
         f'<tr><th>{_esc(k)}</th><td class="val">{v}</td></tr>' for k, v in rows
     )
     img_html = (
-        f'<img src="/latest.jpg?t={int(now)}" alt="newest still">'
-        if snap.get("latest_still_path")
-        else '<p class="empty">No still captured yet.</p>'
+        f'<img src="/latest.jpg?t={int(now)}" alt="latest full frame">'
+        if snap.get("latest_frame_path")
+        else '<p class="empty">No guard frame captured yet.</p>'
     )
     return f"""<!doctype html>
 <html lang="en">
@@ -217,16 +242,16 @@ def render_status_page(snap: dict) -> str:
 </header>
 <main class="wrap">
 <p class="lede">Highway traffic recorder</p>
-<p class="sub-lede">Live status of the ustreamer stream on tiny and the two things it writes to ryzen: a rolling video of the road band, plus full-frame stills to prove the camera has not moved.</p>
-<h2 class="section-title">Two codings</h2>
+<p class="sub-lede">Live status of the ustreamer stream on tiny and what it writes to ryzen: the road-band video, plus an in-recorder guard that checks the camera has not moved.</p>
+<h2 class="section-title">What is recorded</h2>
 <div class="codings">
 <div class="card coding">
 <div class="micro">1 · Traffic stream — video</div>
 <p><code>segments/YYYY/MM/DD/*.mp4</code> — road-band crop of the 4K frame (rows 940–1480 → 3840×540), 5 fps, H.264 CRF {snap['crf']}, in {_fmt_interval(float(snap['segment_seconds']))} segments, with a per-frame <code>.jsonl</code> sidecar and a <code>.json</code> manifest. This is what the detector is re-run over.</p>
 </div>
 <div class="card coding">
-<div class="micro">2 · Placement check — full-frame stills</div>
-<p><code>stills/YYYY/MM/DD/*.jpg</code> — the whole 3840×2160 frame downscaled to 1920×1080 JPEG, one every {_esc(_fmt_interval(snap.get('still_interval_seconds', 3600.0)))}. Not cropped, so the fixed landmarks below the road band stay visible and camera aim/placement can be checked.</p>
+<div class="micro">2 · Camera position guard</div>
+<p><code>guard/reference.jpg</code> baseline plus a full-frame check every {_esc(_fmt_interval(guard.get('interval_seconds', 3600.0)))}: landmarks R2 and L1 (below the road band) are template-matched, and drift over {_esc(f"{guard.get('tolerance_px', 8):g}")} px sets <code>moved</code>, writes one evidence still to <code>guard/trips/</code> and alerts on ntfy. Nothing is archived unless the camera moves.</p>
 </div>
 </div>
 <h2 class="section-title">Recorder</h2>
@@ -235,7 +260,7 @@ def render_status_page(snap: dict) -> str:
 {rows_html}
 </table>
 </div>
-<h2 class="section-title">Newest full-frame still (placement check)</h2>
+<h2 class="section-title">Latest full frame (rolling guard/latest.jpg)</h2>
 <div class="card still">
 {img_html}
 </div>
@@ -305,6 +330,11 @@ class _Handler(BaseHTTPRequestHandler):
             "stopped_reason": snap["stopped_reason"],
             "segments_today": snap["segments_today"],
             "gaps_today": snap["gaps_today"],
+            "guard": {
+                "state": (snap.get("guard") or {}).get("state", "unknown"),
+                "drift_px": (snap.get("guard") or {}).get("drift_px"),
+                "checked_at": (snap.get("guard") or {}).get("checked_at"),
+            },
         }
         return (200 if ok else 503), payload
 
@@ -353,7 +383,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _serve_latest_jpg(self) -> None:
         rec = self.recorder
         snap = rec.snapshot()
-        still = snap.get("latest_still_path")
+        still = snap.get("latest_frame_path")
         if not still:
             self._send(404, "text/plain", b"no still yet\n")
             return

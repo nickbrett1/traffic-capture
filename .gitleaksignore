@@ -14,3 +14,7 @@
 # Do not paste a secret here. A finding means rotate first, then decide whether
 # the detector was right. Put the reason for a suppression in the commit
 # message or on a comment line above the fingerprint.
+
+# False positive: the ntfy topic name (a public pub/sub channel name, not a
+# credential) in the compose env default; house pattern nick-traffic-capture-9831.
+docker-compose.yml:shell-default-high-entropy:38

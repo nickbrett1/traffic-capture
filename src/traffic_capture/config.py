@@ -16,6 +16,13 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
 def _env_float(name: str, default: float) -> float:
     raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
@@ -34,14 +41,19 @@ class Config:
     min_free_gb: float = 100.0
     fps: int = 5
     crf: int = 32
-    # 2026-12-19: hourly, not 5 s. The 5 s cadence was never justified: the guard
-    # and the "what did it look like" check want minute-scale at most, and
-    # Open-Meteo covers the weather join. 1440/day (~0.2 GB/day) instead of
-    # 17,280/day (~2.4 GB/day).
-    still_interval_seconds: float = 3600.0
-    still_width: int = 1920
-    still_height: int = 1080
-    still_quality: int = 5
+    # Full-frame guard frame size (1920x1080 downscale of the 4K frame). Used
+    # for the guard reference/check frames and the rolling guard/latest.jpg.
+    guard_frame_width: int = 1920
+    guard_frame_height: int = 1080
+    guard_frame_quality: int = 85
+    # Camera-position guard (2026-12-19: replaces the scheduled stills).
+    guard_enabled: bool = True
+    guard_interval_seconds: float = 3600.0
+    # Drift that counts as moved, in guard-frame (1920x1080) pixels.
+    guard_tolerance_px: float = 8.0
+    guard_alert_on_trip: bool = True
+    ntfy_topic: str = "nick-traffic-capture-9831"
+    ntfy_url: str = "https://ntfy.sh"
     stall_timeout_seconds: float = 5.0
     reconnect_backoff_seconds: float = 2.0
     disk_check_interval_seconds: float = 5.0
@@ -62,10 +74,15 @@ class Config:
             min_free_gb=_env_float("CAPTURE_MIN_FREE_GB", 100.0),
             fps=_env_int("CAPTURE_FPS", 5),
             crf=_env_int("CAPTURE_CRF", 32),
-            still_interval_seconds=_env_float("CAPTURE_STILL_INTERVAL_SECONDS", 3600.0),
-            still_width=_env_int("CAPTURE_STILL_WIDTH", 1920),
-            still_height=_env_int("CAPTURE_STILL_HEIGHT", 1080),
-            still_quality=_env_int("CAPTURE_STILL_QUALITY", 5),
+            guard_frame_width=_env_int("CAPTURE_GUARD_FRAME_WIDTH", 1920),
+            guard_frame_height=_env_int("CAPTURE_GUARD_FRAME_HEIGHT", 1080),
+            guard_frame_quality=_env_int("CAPTURE_GUARD_FRAME_QUALITY", 85),
+            guard_enabled=_env_bool("CAPTURE_GUARD_ENABLED", True),
+            guard_interval_seconds=_env_float("CAPTURE_GUARD_INTERVAL_SECONDS", 3600.0),
+            guard_tolerance_px=_env_float("CAPTURE_GUARD_TOLERANCE_PX", 8.0),
+            guard_alert_on_trip=_env_bool("CAPTURE_GUARD_ALERT_ON_TRIP", True),
+            ntfy_topic=os.environ.get("CAPTURE_NTFY_TOPIC") or "nick-traffic-capture-9831",
+            ntfy_url=os.environ.get("CAPTURE_NTFY_URL") or "https://ntfy.sh",
             stall_timeout_seconds=_env_float("CAPTURE_STALL_TIMEOUT_SECONDS", 5.0),
             reconnect_backoff_seconds=_env_float("CAPTURE_RECONNECT_BACKOFF_SECONDS", 2.0),
             disk_check_interval_seconds=_env_float("CAPTURE_DISK_CHECK_INTERVAL_SECONDS", 5.0),

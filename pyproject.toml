@@ -5,7 +5,9 @@ description = "A traffic-capture project generated with genproj"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "httpx"
+    "httpx",
+    "pillow",
+    "numpy",
 ]
 
 [project.optional-dependencies]

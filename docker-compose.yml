@@ -5,7 +5,7 @@
 #   - com.centurylinklabs.watchtower.scope=nick (the 60 s poller, not the 03:00 one)
 #   - homepage.href -> http://ryzen:8860/status (opens the status page)
 #   - CAPTURE_* env defaults, plus CAPTURE_MIN_FREE_GB (disk guard, 100 GB)
-#   - CAPTURE_STILL_INTERVAL_SECONDS default 3600 (hourly stills, 2026-12-19)
+#   - CAPTURE_GUARD_* / CAPTURE_NTFY_* defaults (guard replaces scheduled stills, 2026-12-19)
 #   - port/bind/mount verified: bare 8860:8860 (0.0.0.0), /srv/datasets:/datasets RW
 #
 # Deploy with: docker compose up -d
@@ -31,8 +31,12 @@ services:
       CAPTURE_OUTPUT_DIR: ${CAPTURE_OUTPUT_DIR:-/datasets/highway-traffic}
       CAPTURE_SEGMENT_SECONDS: ${CAPTURE_SEGMENT_SECONDS:-600}
       CAPTURE_MIN_FREE_GB: ${CAPTURE_MIN_FREE_GB:-100}
-      # 2026-12-19: hourly full-frame stills (was 5 s). 1440/day (~0.2 GB/day).
-      CAPTURE_STILL_INTERVAL_SECONDS: ${CAPTURE_STILL_INTERVAL_SECONDS:-3600}
+      # 2026-12-19: camera-position guard replaces the scheduled stills.
+      CAPTURE_GUARD_ENABLED: ${CAPTURE_GUARD_ENABLED:-true}
+      CAPTURE_GUARD_INTERVAL_SECONDS: ${CAPTURE_GUARD_INTERVAL_SECONDS:-3600}
+      CAPTURE_GUARD_TOLERANCE_PX: ${CAPTURE_GUARD_TOLERANCE_PX:-8}
+      CAPTURE_NTFY_TOPIC: ${CAPTURE_NTFY_TOPIC:-nick-traffic-capture-9831}
+      CAPTURE_NTFY_URL: ${CAPTURE_NTFY_URL:-https://ntfy.sh}
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
       - "com.centurylinklabs.watchtower.scope=nick"
