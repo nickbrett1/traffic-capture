@@ -1,76 +1,91 @@
-"""Entry point for traffic_capture (python -m traffic_capture).
+"""Entry point for the traffic-capture recorder (`python -m traffic_capture`).
 
-Transport selection: `stdio` (the default, so a local client can spawn the
-module and inherit its own filesystem) or `streamable-http` (so the container
-image serves HTTP and answers the `http:/...` healthcheck its Dockerfile
-declares). The generated Dockerfile selects the HTTP transport by default; a
-local client runs the module with no arguments and gets stdio.
+Starts the recorder thread (MJPEG pull → H.264 segments + JPEG stills under
+CAPTURE_OUTPUT_DIR) and the minimal HTTP surface on --port (/healthz, /status,
+/latest.jpg).
 """
 
+from __future__ import annotations
+
 import argparse
+import logging
 import os
-import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import signal
+
+from .config import Config
+from .recorder import Recorder
+from .server import make_server
 
 DEFAULT_PORT = int(os.environ.get("PORT", 8860))
-HEALTH_PATH = "/healthz"
-
-
-class _HealthHandler(BaseHTTPRequestHandler):
-    """Answer GET HEALTH_PATH with `{"status": "ok"}`; 404 everything else."""
-
-    def do_GET(self):
-        if self.path.split("?", 1)[0] == HEALTH_PATH:
-            body = b'{"status": "ok"}'
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        self.send_error(404)
-
-    def log_message(self, fmt, *args):
-        """Keep the default one-line-per-request stderr logging quiet."""
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="traffic_capture",
-        description="traffic_capture entry point (stdio by default).",
+        description="Highway traffic recorder (MJPEG → H.264 segments + stills).",
     )
     parser.add_argument(
         "--transport",
         choices=["stdio", "streamable-http"],
-        default="stdio",
-        help="Transport to serve on (default: stdio).",
+        default="streamable-http",
+        help="Accepted for compatibility with the generated CMD; ignored.",
     )
     parser.add_argument(
         "--host",
         default="0.0.0.0",
-        help="Bind address for streamable-http (default: 0.0.0.0).",
+        help="Bind address for the HTTP server (default: 0.0.0.0).",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=DEFAULT_PORT,
-        help=f"Port for streamable-http (default: {DEFAULT_PORT}).",
+        help=f"Port for the HTTP server (default: {DEFAULT_PORT}).",
+    )
+    parser.add_argument(
+        "--log-level",
+        default=os.environ.get("CAPTURE_LOG_LEVEL", "INFO"),
+        help="Log level (default: INFO).",
     )
     return parser
 
 
-def serve_http(host: str, port: int) -> None:
-    server = ThreadingHTTPServer((host, port), _HealthHandler)
-    print(f"serving http://{host}:{port}{HEALTH_PATH}", flush=True)
-    server.serve_forever()
-
-
 def main() -> int:
     args = build_parser().parse_args()
-    if args.transport == "streamable-http":
-        serve_http(args.host, args.port)
-        return 0
-    print(f"{__package__} is installed and importable.", file=sys.stderr)
+    logging.basicConfig(
+        level=getattr(logging, str(args.log_level).upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    config = Config.from_env()
+    recorder = Recorder(config)
+    try:
+        recorder.start()
+    except OSError as exc:
+        logging.error("recorder failed to start: %s", exc)
+        return 1
+    server = make_server(args.host, args.port, recorder)
+    logging.info(
+        "traffic-capture listening on http://%s:%d (source=%s output=%s)",
+        args.host,
+        args.port,
+        config.source_url,
+        config.output_dir,
+    )
+
+    def _shutdown(signum, _frame):
+        logging.info("signal %s received, shutting down", signum)
+        recorder.stop_event.set()
+        # serve_forever runs on this thread; raise SystemExit via shutdown call.
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        recorder.stop()
     return 0
 
 

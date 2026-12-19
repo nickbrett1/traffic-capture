@@ -1,0 +1,264 @@
+"""Recorder integration tests using a fake MJPEG server and a fake ffmpeg."""
+
+from __future__ import annotations
+
+import json
+import stat
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from traffic_capture.config import Config
+from traffic_capture.recorder import Recorder
+from traffic_capture.server import make_server, render_status_page
+
+FAKE_FFMPEG = """#!/usr/bin/env python3
+import sys
+out = sys.argv[-1]
+data = sys.stdin.buffer.read()
+with open(out, "wb") as f:
+    f.write(data)
+"""
+
+
+def _write_fake_ffmpeg(tmp_path: Path) -> str:
+    p = tmp_path / "fake-ffmpeg"
+    p.write_text(FAKE_FFMPEG)
+    p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    return str(p)
+
+
+class _Frames:
+    """Tiny fake ustreamer: one JPEG-ish part every ~1/15 s."""
+
+    def __init__(self) -> None:
+        self.running = True
+
+    def part(self, n: int) -> bytes:
+        jpeg = b"\xff\xd8" + b"\x00" * (1000 + (n % 7)) + b"\xff\xd9"
+        header = (
+            "--boundarydonotcross\r\n"
+            "Content-Type: image/jpeg\r\n"
+            f"Content-Length: {len(jpeg)}\r\n"
+            f"X-Timestamp: {time.time():.6f}\r\n"
+            "\r\n"
+        ).encode()
+        return header + jpeg
+
+
+def _start_mjpeg_server(frames: _Frames, port: int = 0) -> tuple[ThreadingHTTPServer, int]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path != "/stream":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=boundarydonotcross")
+            self.end_headers()
+            n = 0
+            try:
+                while frames.running:
+                    self.wfile.write(frames.part(n))
+                    self.wfile.flush()
+                    n += 1
+                    time.sleep(1 / 15)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
+        def log_message(self, fmt, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]
+
+
+def test_records_segments_stills_and_status(tmp_path):
+    frames = _Frames()
+    server, port = _start_mjpeg_server(frames)
+    config = Config(
+        source_url=f"http://127.0.0.1:{port}",
+        output_dir=str(tmp_path / "out"),
+        segment_seconds=1,
+        min_free_gb=0.001,
+        fps=5,
+        crf=26,
+        still_interval_seconds=0.5,
+        stall_timeout_seconds=2.0,
+        reconnect_backoff_seconds=0.2,
+        ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
+    )
+    rec = Recorder(config)
+    rec.start()
+    try:
+        time.sleep(2.6)
+        snap = rec.snapshot()
+        assert snap["recording"] is True
+        assert snap["last_frame_age_s"] is not None
+        assert snap["segments_today"] >= 2
+        assert snap["gaps_today"] == 0
+        html = render_status_page(snap)
+        assert "traffic-capture" in html
+        assert "/latest.jpg" in html
+    finally:
+        rec.stop()
+        frames.running = False
+        server.shutdown()
+        server.server_close()
+
+    out = tmp_path / "out"
+    mp4s = sorted((out / "segments").rglob("*.mp4"))
+    assert len(mp4s) >= 2
+    for mp4 in mp4s:
+        manifest = mp4.with_suffix(".json")
+        sidecar = mp4.with_suffix(".jsonl")
+        assert manifest.exists()
+        assert sidecar.exists()
+        lines = [json.loads(x) for x in sidecar.read_text().splitlines()]
+        assert lines, "sidecar has frame lines"
+        indices = [x["i"] for x in lines]
+        assert indices == list(range(len(lines)))
+        times = [x["t"] for x in lines]
+        assert times == sorted(times)
+        assert all(t.endswith("Z") for t in times)
+        assert all("bytes" in x for x in lines)
+        m = json.loads(manifest.read_text())
+        assert m["width"] == 3840 and m["height"] == 540
+        assert m["fps"] == 5 and m["codec"] == "h264"
+        assert m["frames"] == len(lines)
+        # max rate: no more than 5 fps over the segment duration
+        if m["duration_s"] > 0:
+            assert len(lines) <= 5 * m["duration_s"] + 2
+    stills = sorted((out / "stills").rglob("*.jpg"))
+    assert len(stills) >= 3
+    assert snap["latest_still_path"].endswith(".jpg")
+
+
+def test_stream_loss_records_gap_and_new_segment(tmp_path):
+    frames = _Frames()
+    server, port = _start_mjpeg_server(frames)
+    config = Config(
+        source_url=f"http://127.0.0.1:{port}",
+        output_dir=str(tmp_path / "out"),
+        segment_seconds=60,
+        min_free_gb=0.001,
+        stall_timeout_seconds=0.6,
+        reconnect_backoff_seconds=0.1,
+        still_interval_seconds=0.5,
+        ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
+    )
+    rec = Recorder(config)
+    rec.start()
+    try:
+        time.sleep(1.2)
+        assert rec.snapshot()["recording"] is True
+        # Kill the stream.
+        frames.running = False
+        server.shutdown()
+        server.server_close()
+        deadline = time.time() + 4
+        while time.time() < deadline and not rec.snapshot()["gaps_total"]:
+            time.sleep(0.1)
+        snap = rec.snapshot()
+        assert snap["recording"] is False
+        assert snap["gaps_total"] >= 1
+        assert snap["last_gap"]["reason"] in ("stream_lost", "stream_stall")
+        # Bring a new stream up on the same port.
+        frames2 = _Frames()
+        server2 = None
+        for _ in range(40):
+            try:
+                server2, _ = _start_mjpeg_server(frames2, port=port)
+                break
+            except OSError:
+                time.sleep(0.1)
+        assert server2 is not None
+        try:
+            deadline = time.time() + 5
+            while time.time() < deadline and not rec.snapshot()["recording"]:
+                time.sleep(0.1)
+            assert rec.snapshot()["recording"] is True
+            time.sleep(0.6)
+        finally:
+            rec.stop()
+            frames2.running = False
+            server2.shutdown()
+    finally:
+        rec.stop()
+
+    mp4s = sorted((tmp_path / "out").rglob("*.mp4"))
+    assert len(mp4s) >= 2, "new segment started after the gap"
+
+
+def test_disk_guard_stops_recording(tmp_path):
+    frames = _Frames()
+    server, port = _start_mjpeg_server(frames)
+    config = Config(
+        source_url=f"http://127.0.0.1:{port}",
+        output_dir=str(tmp_path / "out"),
+        min_free_gb=1e9,  # always below threshold
+        stall_timeout_seconds=1.0,
+        disk_check_interval_seconds=0.1,
+        ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
+    )
+    rec = Recorder(config)
+    rec.start()
+    try:
+        time.sleep(0.8)
+        snap = rec.snapshot()
+        assert snap["recording"] is False
+        assert snap["stopped_reason"] == "disk_low"
+        assert snap["gaps_today"] >= 1
+    finally:
+        rec.stop()
+        frames.running = False
+        server.shutdown()
+        server.server_close()
+    assert list((tmp_path / "out").rglob("*.mp4")) == []
+
+
+def test_http_surface(tmp_path):
+    frames = _Frames()
+    server, port = _start_mjpeg_server(frames)
+    config = Config(
+        source_url=f"http://127.0.0.1:{port}",
+        output_dir=str(tmp_path / "out"),
+        min_free_gb=0.001,
+        still_interval_seconds=0.4,
+        ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
+    )
+    rec = Recorder(config)
+    rec.start()
+    httpd = make_server("127.0.0.1", 0, rec)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    hport = httpd.server_address[1]
+    import httpx
+
+    base = f"http://127.0.0.1:{hport}"
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            r = httpx.get(base + "/latest.jpg")
+            if r.status_code == 200:
+                break
+            time.sleep(0.1)
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "image/jpeg"
+        h = httpx.get(base + "/healthz")
+        assert h.status_code == 200
+        j = h.json()
+        assert j["ok"] is True and j["recording"] is True
+        s = httpx.get(base + "/status")
+        assert s.status_code == 200
+        assert "text/html" in s.headers["content-type"]
+        assert "Recording" in s.text
+        root = httpx.get(base + "/", follow_redirects=False)
+        assert root.status_code == 302 and root.headers["location"] == "/status"
+    finally:
+        httpd.shutdown()
+        rec.stop()
+        frames.running = False
+        server.shutdown()
+        server.server_close()

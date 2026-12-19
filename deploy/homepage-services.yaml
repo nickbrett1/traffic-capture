@@ -12,7 +12,7 @@
 
 - traffic-capture:
     icon: sh-docker
-    href: http://ryzen:8860/
+    href: http://ryzen:8860/status
     description: traffic-capture container
     widget:
       type: customapi

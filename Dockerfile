@@ -38,4 +38,10 @@ COPY . .
 EXPOSE 8860
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s CMD curl -fsS "http://127.0.0.1:${PORT:-8860}/healthz" || exit 1
-CMD ["python","-m","traffic_capture","--transport","streamable-http","--host","0.0.0.0","--port","8860"]
+# LOCAL EDIT (traffic-capture recorder): the generated CMD was the streamable-http
+# stub; the recorder entrypoint is the same module with no --transport flag.
+# Run as uid/gid 1000 (nick) so files written into the /srv/datasets bind mount
+# are owned by 1000:1000 on ryzen instead of root (see work order §4).
+ENV HOME=/tmp
+USER 1000:1000
+CMD ["python","-m","traffic_capture","--host","0.0.0.0","--port","8860"]
