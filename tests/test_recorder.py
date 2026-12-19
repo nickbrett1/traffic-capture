@@ -246,6 +246,10 @@ def test_http_surface(tmp_path):
             time.sleep(0.1)
         assert r.status_code == 200
         assert r.headers["content-type"] == "image/jpeg"
+        hd = httpx.head(base + "/latest.jpg")
+        assert hd.status_code == 200
+        assert hd.headers["content-type"] == "image/jpeg"
+        assert int(hd.headers["content-length"]) == len(r.content)
         h = httpx.get(base + "/healthz")
         assert h.status_code == 200
         j = h.json()

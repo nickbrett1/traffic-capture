@@ -124,6 +124,8 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "traffic-capture/0.1"
     recorder: Recorder  # set on the subclass created in make_server
 
+    _head = False
+
     def _send(self, status: int, content_type: str, body: bytes, extra=None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -133,7 +135,12 @@ class _Handler(BaseHTTPRequestHandler):
             for k, v in extra.items():
                 self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if not self._head:
+            self.wfile.write(body)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self._head = True
+        self.do_GET()
 
     def _path(self) -> str:
         return self.path.split("?", 1)[0]
