@@ -239,16 +239,11 @@ def render_status_page(snap: dict) -> str:
         cur_text = "none"
 
     free = snap["disk_free_gb"]
-    used = snap.get("disk_used_gb")
     total = snap.get("disk_total_gb")
     if free is None:
         disk_text = "unknown"
-    elif used is not None and total is not None:
-        pct_used = used / total * 100.0 if total > 0 else 0.0
-        disk_text = (
-            f"{free:.1f} GB free — {used:.1f} GB used of {total:.1f} GB "
-            f"({pct_used:.0f}% used)"
-        )
+    elif total is not None:
+        disk_text = f"{free:.1f} GB free of {total:.1f} GB"
     else:
         disk_text = f"{free:.1f} GB free"
 
