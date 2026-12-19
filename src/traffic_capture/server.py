@@ -61,8 +61,16 @@ mark{background:var(--mark-bg);color:var(--mark);border-radius:2px;padding:0 1px
 .stats td{padding:8px 12px 8px 0;color:var(--ink);font-variant-numeric:tabular-nums}
 .stats td.val{font-family:var(--mono);font-size:12px}
 .still{padding:10px}
+.still button.zoom{display:block;position:relative;width:100%;padding:0;border:0;background:none;cursor:zoom-in;font:inherit;color:inherit;text-align:left;-webkit-tap-highlight-color:transparent}
 .still img{display:block;width:100%;height:auto;border-radius:var(--radius-sm);border:1px solid var(--line)}
+.still button.zoom::after{content:"\26F6 full screen";position:absolute;right:10px;bottom:10px;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;padding:2px 7px;border-radius:var(--radius-pill);background:rgba(11,18,32,.72);color:var(--ink);border:1px solid var(--line-strong);pointer-events:none}
 .still .empty{padding:16px;color:var(--ink-muted)}
+.fs{position:fixed;inset:0;z-index:100;background:#000;display:flex;align-items:center;justify-content:center;cursor:zoom-out;padding:calc(8px + var(--safe-top)) calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(8px + var(--safe-left))}
+.fs[hidden]{display:none}
+.fs img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;border:0;border-radius:0}
+.fs .close{position:absolute;top:calc(8px + var(--safe-top));right:calc(8px + var(--safe-right));min-width:var(--tap);min-height:var(--tap);border-radius:var(--radius-pill);border:1px solid var(--line-strong);background:rgba(11,18,32,.72);color:var(--ink);font-size:16px;line-height:1;cursor:pointer}
+.fs .close:hover{background:var(--bg-hover)}
+body.fs-open{overflow:hidden}
 footer{padding-top:4px}
 @media (max-width:600px){.stats th{display:block;width:auto;padding:8px 12px 0}.stats td{display:block;padding:0 12px 8px}}
 """
@@ -279,12 +287,18 @@ def render_status_page(snap: dict) -> str:
         f'<tr><th>{_esc(k)}</th><td class="val">{v}</td></tr>' for k, v in rows
     )
     guard_img = (
+        '<button class="zoom" type="button" data-shot="guard" '
+        'aria-label="Expand guard frame to full screen">'
         f'<img src="/latest.jpg?t={int(now)}" alt="latest guard frame">'
+        "</button>"
         if snap.get("latest_frame_path")
         else '<p class="empty">No guard frame captured yet.</p>'
     )
     stream_img = (
+        '<button class="zoom" type="button" data-shot="stream" '
+        'aria-label="Expand traffic stream frame to full screen">'
         f'<img src="/latest-stream.jpg?t={int(now)}" alt="latest traffic stream frame">'
+        "</button>"
         if snap.get("latest_stream_path")
         else '<p class="empty">No stream frame captured yet.</p>'
     )
@@ -329,8 +343,48 @@ def render_status_page(snap: dict) -> str:
 {rows_html}
 </table>
 </div>
-<footer class="micro" style="margin-top:12px">Refreshes every 10 s</footer>
+<footer class="micro" style="margin-top:12px">Refreshes every 10 s · tap an image to expand</footer>
 </main>
+<div class="fs" id="fs" hidden>
+<img id="fs-img" alt="">
+<button class="close" type="button" aria-label="Close full screen">\2715</button>
+</div>
+<script>
+(function () {{
+  var KEY = 'trafficCaptureFullscreen';
+  var fs = document.getElementById('fs');
+  var fimg = document.getElementById('fs-img');
+  function open(key) {{
+    var img = document.querySelector('.zoom[data-shot="' + key + '"] img');
+    if (!img) return;
+    fimg.src = img.currentSrc || img.src;
+    fimg.alt = img.alt;
+    fs.hidden = false;
+    document.body.classList.add('fs-open');
+  }}
+  function close() {{
+    fs.hidden = true;
+    fimg.removeAttribute('src');
+    document.body.classList.remove('fs-open');
+    try {{ sessionStorage.removeItem(KEY); }} catch (e) {{}}
+  }}
+  document.querySelectorAll('.zoom').forEach(function (btn) {{
+    btn.addEventListener('click', function () {{
+      var key = btn.getAttribute('data-shot');
+      open(key);
+      try {{ sessionStorage.setItem(KEY, key); }} catch (e) {{}}
+    }});
+  }});
+  fs.addEventListener('click', close);
+  document.addEventListener('keydown', function (e) {{
+    if (e.key === 'Escape' && !fs.hidden) close();
+  }});
+  try {{
+    var saved = sessionStorage.getItem(KEY);
+    if (saved) open(saved);
+  }} catch (e) {{}}
+}})();
+</script>
 </body>
 </html>
 """

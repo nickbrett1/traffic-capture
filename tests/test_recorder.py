@@ -107,6 +107,8 @@ def test_records_segments_and_status(tmp_path):
         assert 0.0 <= cur["fill_pct"] <= 100.0
         assert "% full" in html
         assert "started " in html
+        assert "tap an image to expand" in html
+        assert 'id="fs"' in html
         # Segment start is rendered in the configured display timezone, not as a raw UTC stamp.
         assert cur["stamp"] not in html
         tz = snap["display_tz"]
