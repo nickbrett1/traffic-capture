@@ -37,7 +37,11 @@ LANDMARKS_4K = {
 # around each landmark, searched +/-60 px (i.e. +/-120 px at 4K).
 TEMPLATE_HALF = 80
 SEARCH_RADIUS = 60
-MIN_SCORE = 0.75
+# Threshold on edge-map NCC. Calibrated on real frames: unrelated/noise patches
+# score ~0.04 at the best offset in the search window, while same-scene pairs
+# an hour apart (light/shadow/traffic changes) score 0.6-0.9. 0.45 separates
+# the two without turning a lighting/shadow change into "unmatched".
+MIN_SCORE = 0.45
 
 
 def landmarks_for(width: int, height: int) -> dict[str, tuple[float, float]]:
