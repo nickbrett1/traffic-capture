@@ -107,6 +107,9 @@ def test_records_segments_and_status(tmp_path):
         assert 0.0 <= cur["fill_pct"] <= 100.0
         assert "% full" in html
         assert "started " in html
+        assert "Retention progress" in html
+        assert "of 90 days" in html
+        assert "Segments written today" not in html
         assert "tap an image to expand" in html
         assert "Latest guard frame" in html and "— taken " in html
         assert 'id="fs"' in html
@@ -687,6 +690,39 @@ def test_retention_full_alert_fires_once(tmp_path):
     finally:
         ntfy.shutdown()
         ntfy.server_close()
+
+
+def test_retention_progress_in_snapshot(tmp_path):
+    """Snapshot exposes retained-day progress and the status page renders a bar."""
+    from datetime import UTC, datetime, timedelta
+
+    from traffic_capture.recorder import Recorder
+
+    today = datetime.now(UTC).date()
+    out = tmp_path / "out"
+    rec = Recorder(
+        Config(
+            output_dir=str(out),
+            retention_days=90,
+            prune_free_gb=0,
+            min_free_gb=0.001,
+            guard_enabled=False,
+            ntfy_url="http://127.0.0.1:1",
+        )
+    )
+    for n in range(3):
+        _mk_day(out, today - timedelta(days=n), nbytes=300)
+    rec._prune_once(time.time())
+    snap = rec.snapshot()
+    ret = snap["retention"]
+    assert ret is not None
+    assert ret["day_count"] == 3
+    assert ret["target_days"] == 90
+    assert ret["oldest_day"] == (today - timedelta(days=2)).isoformat()
+    assert ret["bytes"] >= 3 * 300
+    html = render_status_page(snap)
+    assert "3 of 90 days (3%)" in html
+    assert 'class="bar' in html
 
 
 def test_disk_low_stop_alerts_once(tmp_path):

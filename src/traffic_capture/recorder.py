@@ -144,6 +144,7 @@ class Recorder:
         self.bytes_today = 0
         self.segments_today = 0
         self.disk_free_gb: float | None = None
+        self.retention: dict | None = None
         self.latest_frame_path: str | None = None
         self.latest_stream_path: str | None = None
 
@@ -408,9 +409,42 @@ class Recorder:
                 freed_bytes / (1024**2),
                 "n/a" if self.disk_free_gb is None else f"{self.disk_free_gb:.1f}",
             )
-        self._maybe_alert_retention_full(today)
+        info = self._scan_retention()
+        self._maybe_alert_retention_full(today, info)
 
-    def _maybe_alert_retention_full(self, today: date) -> None:
+    def _scan_retention(self) -> dict:
+        """Summarise retained segment days/bytes for the UI and alert check."""
+        c = self.config
+        dirs = self._segment_day_dirs()
+        days = [d for d, _ in dirs]
+        total_bytes = 0
+        for _d, day_dir in dirs:
+            try:
+                for f in day_dir.iterdir():
+                    if f.is_file():
+                        total_bytes += f.stat().st_size
+            except OSError:
+                pass
+        oldest = days[0] if days else None
+        newest = days[-1] if days else None
+        span = (newest - oldest).days + 1 if days else 0
+        target = c.retention_days
+        marker = Path(c.output_dir) / f".retention_full_{target}d"
+        info = {
+            "day_count": len(days),
+            "oldest_day": oldest.isoformat() if oldest else None,
+            "newest_day": newest.isoformat() if newest else None,
+            "span_days": span,
+            "bytes": total_bytes,
+            "target_days": target,
+            "alerted": marker.exists() if target > 0 else False,
+            "scanned_at": iso_ms(time.time()),
+        }
+        with self.lock:
+            self.retention = info
+        return {"oldest": oldest, "newest": newest, "span": span, "days": days}
+
+    def _maybe_alert_retention_full(self, today: date, summary: dict | None = None) -> None:
         """One-time ntfy when retained data spans the full retention window."""
         c = self.config
         if c.retention_days <= 0:
@@ -419,11 +453,18 @@ class Recorder:
         marker = out_dir / f".retention_full_{c.retention_days}d"
         if marker.exists():
             return
-        days = [d for d, _ in self._segment_day_dirs()]
-        if not days or days[-1] < today - timedelta(days=1):
+        if summary is None:
+            days = [d for d, _ in self._segment_day_dirs()]
+            oldest = days[0] if days else None
+            newest = days[-1] if days else None
+            span = (newest - oldest).days + 1 if days else 0
+            summary = {"oldest": oldest, "newest": newest, "span": span, "days": days}
+        days = summary["days"]
+        newest = summary["newest"]
+        oldest = summary["oldest"]
+        span = summary["span"]
+        if not days or newest is None or newest < today - timedelta(days=1):
             return
-        oldest = days[0]
-        span = (today - oldest).days + 1
         if span < c.retention_days:
             return
         title = f"traffic-capture: {c.retention_days} days of data retained"
@@ -1116,6 +1157,7 @@ class Recorder:
                 "min_free_gb": self.config.min_free_gb,
                 "prune_free_gb": self.config.prune_free_gb,
                 "retention_days": self.config.retention_days,
+                "retention": dict(self.retention) if self.retention else None,
                 "latest_frame_path": self.latest_frame_path,
                 "latest_stream_path": self.latest_stream_path,
                 "segment_seconds": self.config.segment_seconds,

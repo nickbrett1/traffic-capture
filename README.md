@@ -68,7 +68,9 @@ on ryzen and writes to `/datasets/highway-traffic`:
   retained data spans the full `CAPTURE_RETENTION_DAYS` window (oldest kept day is
   `retention_days - 1` days before today), a one-time default-priority ntfy fires
   (`traffic-capture: N days of data retained`); `.retention_full_Nd` in the output
-  dir records it so it is not repeated.
+  dir records it so it is not repeated. The status page shows retention progress
+  (day folders retained / target, oldest day, bytes retained) refreshed each hourly
+  prune sweep.
 - **HTTP**: `/healthz` (200/503; includes a `guard` object, never 503 for a moved camera),
   `/status` (house-styled status page, meta-refresh 10 s).
 

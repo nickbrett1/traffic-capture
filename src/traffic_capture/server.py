@@ -32,6 +32,9 @@ img,svg,video,canvas,iframe,table{max-width:100%}
 code,kbd,.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
 code{font-size:.92em;background:var(--bg-sunken);border:1px solid var(--line);border-radius:4px;padding:0 4px}
 ::selection{background:rgba(125,211,252,.28)}
+.bar{display:inline-block;width:140px;height:8px;border-radius:999px;background:var(--bg-sunken);border:1px solid var(--line);vertical-align:middle;margin-right:8px;overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--accent)}
+.bar.ok>i{background:var(--ok)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:3px}
 .micro{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-muted)}
 .section-title{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-muted);margin:16px 0 6px}
@@ -175,6 +178,30 @@ def _fmt_interval(seconds: float) -> str:
     return f"{seconds:g} s"
 
 
+def _retention_cell(snap: dict) -> str:
+    """Progress bar + summary of retained days against the retention target."""
+    target = int(snap.get("retention_days") or 0)
+    ret = snap.get("retention") or {}
+    if target <= 0:
+        return _esc("retention disabled")
+    have = int(ret.get("day_count") or 0)
+    pct = max(0.0, min(100.0, have / target * 100.0))
+    reached = bool(ret.get("alerted")) or have >= target
+    bar_cls = "ok" if reached else "accent"
+    bar = (
+        f'<span class="bar {bar_cls}"><i style="width:{pct:.1f}%"></i></span>'
+    )
+    text = f"{have} of {target} days ({pct:.0f}%)"
+    if reached:
+        text += " — target reached"
+    oldest = ret.get("oldest_day")
+    if oldest:
+        text += f" — oldest {oldest}"
+    if ret.get("bytes") is not None:
+        text += f" — {_fmt_bytes(int(ret['bytes']))} retained"
+    return f"{bar} {_esc(text)}"
+
+
 def render_status_page(snap: dict) -> str:
     now = snap["now"]
     tz_name = snap.get("display_tz") or "America/New_York"
@@ -267,11 +294,11 @@ def render_status_page(snap: dict) -> str:
     rows = [
         ("Recording", f'<span class="pill {pill_cls}">{_esc(rec_text)}</span>'),
         ("Current segment", _esc(cur_text)),
-        ("Segments written today", _esc(snap["segments_today"])),
         (
             "Bytes written today",
             _esc(f"{_fmt_bytes(bytes_today)} — ~{extrap_gb_day:.2f} GB/day extrapolated"),
         ),
+        ("Retention progress", _retention_cell(snap)),
         ("Disk free", _esc(f"{free_text} ({disk_guard})")),
         ("Gaps today", _esc(snap["gaps_today"])),
         ("Last gap", _esc(gap_text)),
