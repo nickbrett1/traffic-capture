@@ -101,7 +101,6 @@ def test_records_segments_and_status(tmp_path):
         assert snap["gaps_today"] == 0
         html = render_status_page(snap)
         assert "traffic-capture" in html
-        assert "/latest.jpg" in html
     finally:
         rec.stop()
         frames.running = False
@@ -245,7 +244,8 @@ def test_http_surface(tmp_path):
         deadline = time.time() + 5
         while time.time() < deadline:
             r = httpx.get(base + "/latest.jpg")
-            if r.status_code == 200:
+            rs = httpx.get(base + "/latest-stream.jpg")
+            if r.status_code == 200 and rs.status_code == 200:
                 break
             time.sleep(0.1)
         assert r.status_code == 200
@@ -263,9 +263,12 @@ def test_http_surface(tmp_path):
         assert s.status_code == 200
         assert "text/html" in s.headers["content-type"]
         assert "Recording" in s.text
-        assert "What is recorded" in s.text
-        assert "Camera position guard" in s.text
+        assert "Latest traffic stream" in s.text
+        assert "Latest guard frame" in s.text
         assert "/latest.jpg" in s.text
+        assert "/latest-stream.jpg" in s.text
+        assert "Camera position guard" in s.text
+        assert "What is recorded" not in s.text
         # house style tokens + iOS/PWA icon wiring
         assert "--bg:#0b1220" in s.text
         assert 'rel="apple-touch-icon" href="/apple-touch-icon.png"' in s.text
@@ -467,6 +470,17 @@ def test_guard_trip_alerts_once_and_healthz_stays_200(tmp_path):
         assert "Camera position guard" in st.text
         lj = httpx.get(base + "/latest.jpg")
         assert lj.status_code == 200 and lj.headers["content-type"] == "image/jpeg"
+        ls = httpx.get(base + "/latest-stream.jpg")
+        assert ls.status_code == 200 and ls.headers["content-type"] == "image/jpeg"
+        assert ls.content[:8] == b"\x89PNG\r\n\x1a\n" or ls.content[:3] == b"\xff\xd8\xff"
+        # The rolling road-band frame is stored half-scale (1920x270 for 4K).
+        from io import BytesIO
+
+        from PIL import Image
+
+        with Image.open(BytesIO(ls.content)) as im:
+            # 1920x270: half-scale 3840x540 road-band crop of the guard frame.
+            assert im.size == (1920, 270)
     finally:
         httpd.shutdown()
         rec.stop()

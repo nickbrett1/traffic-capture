@@ -8,6 +8,7 @@ Layout under CAPTURE_OUTPUT_DIR (/datasets/highway-traffic):
     guard/reference.jpg                          # baseline full frame (1920x1080)
     guard/latest.jpg                             # rolling full frame, overwritten
     guard/trips/YYYYMMDDTHHMMSSZ.jpg             # evidence, only on a trip
+    stream/latest.jpg                            # rolling road-band frame, overwritten
 
 Files are written as *.tmp and renamed on close; the manifest is renamed last,
 so a segment with a .json manifest is complete.
@@ -28,8 +29,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
+from PIL import Image
+
 from .config import Config
 from .guard import (
+    FULL_FRAME_SIZE,
     check_frame,
     decode_image,
     save_jpeg,
@@ -110,6 +114,7 @@ class Recorder:
         self.segments_today = 0
         self.disk_free_gb: float | None = None
         self.latest_frame_path: str | None = None
+        self.latest_stream_path: str | None = None
 
         # Camera-position guard state.
         self._guard_info: dict = {
@@ -130,6 +135,9 @@ class Recorder:
         self._guard_ref_gray = None
         self._guard_ref_img = None
         self._guard_executor: ThreadPoolExecutor | None = None
+        self._stream_busy = False
+        self._stream_next_wall = 0.0
+        self._stream_executor: ThreadPoolExecutor | None = None
 
         self._last_slot: int = -1
 
@@ -138,6 +146,8 @@ class Recorder:
         self.guard_trips_dir = self.guard_dir / "trips"
         self.guard_reference_path = self.guard_dir / "reference.jpg"
         self.guard_latest_path = self.guard_dir / "latest.jpg"
+        self.stream_dir = Path(config.output_dir) / "stream"
+        self.stream_latest_path = self.stream_dir / "latest.jpg"
 
     # ---- lifecycle -----------------------------------------------------
 
@@ -145,11 +155,15 @@ class Recorder:
         self.segments_dir.mkdir(parents=True, exist_ok=True)
         self.guard_dir.mkdir(parents=True, exist_ok=True)
         self.guard_trips_dir.mkdir(parents=True, exist_ok=True)
+        self.stream_dir.mkdir(parents=True, exist_ok=True)
         self._seed_from_disk()
         if self.config.guard_enabled:
             self._guard_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="guard"
             )
+        self._stream_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="stream-snapshot"
+        )
         self.thread.start()
 
     def stop(self) -> None:
@@ -157,6 +171,8 @@ class Recorder:
         self.thread.join(timeout=30)
         if self._guard_executor is not None:
             self._guard_executor.shutdown(wait=False, cancel_futures=True)
+        if self._stream_executor is not None:
+            self._stream_executor.shutdown(wait=False, cancel_futures=True)
 
     def _seed_from_disk(self) -> None:
         """Seed today's counters and load the guard reference / rolling frame."""
@@ -177,6 +193,8 @@ class Recorder:
             self.segments_today = segments
             if self.guard_latest_path.exists():
                 self.latest_frame_path = str(self.guard_latest_path)
+            if self.stream_latest_path.exists():
+                self.latest_stream_path = str(self.stream_latest_path)
         # Load the existing reference (never auto-recapture it).
         if self.config.guard_enabled and self.guard_reference_path.exists():
             try:
@@ -337,8 +355,10 @@ class Recorder:
         with self.lock:
             self.last_frame_wall = wall
 
-        # The camera-position guard runs off the frame-reading thread.
+        # The camera-position guard and the rolling road-band snapshot run off
+        # the frame-reading thread.
         self._maybe_schedule_guard(frame.data, wall)
+        self._maybe_schedule_stream_snapshot(frame.data, wall)
 
         fps = self.config.fps
         slot = int(wall * fps)
@@ -751,6 +771,50 @@ class Recorder:
         log.info("ntfy alert sent: %s", title)
         return True
 
+    # ---- rolling road-band snapshot (latest traffic stream) ------------
+
+    def _maybe_schedule_stream_snapshot(self, jpeg: bytes, wall: float) -> None:
+        ex = self._stream_executor
+        if ex is None:
+            return
+        with self.lock:
+            if self._stream_busy or wall < self._stream_next_wall:
+                return
+            self._stream_busy = True
+            self._stream_next_wall = (
+                wall + self.config.stream_snapshot_interval_seconds
+            )
+        try:
+            ex.submit(self._run_stream_snapshot, jpeg)
+        except RuntimeError:
+            with self.lock:
+                self._stream_busy = False
+
+    def _run_stream_snapshot(self, jpeg: bytes) -> None:
+        try:
+            c = self.config
+            full_w, full_h = FULL_FRAME_SIZE
+            img = decode_image(jpeg, full_w, full_h)
+            # Same proportions as the configured 4K crop (rows 940-1480 of 2160).
+            w, h = img.size
+            y0 = round(c.crop_y / full_h * h)
+            y1 = round((c.crop_y + c.crop_height) / full_h * h)
+            band = img.crop((0, y0, w, y1))
+            # Half scale keeps the wide band sharp without a 3840 px-wide page.
+            out_w = max(1, band.width // 2)
+            out_h = max(1, round(band.height * out_w / band.width))
+            band = band.resize((out_w, out_h), Image.BILINEAR)
+            size = save_jpeg(band, self.stream_latest_path, quality=80)
+        except Exception as exc:  # noqa: BLE001 - never break the recorder
+            log.warning("stream snapshot failed: %s", exc)
+        else:
+            with self.lock:
+                self.latest_stream_path = str(self.stream_latest_path)
+                self.bytes_today += size
+        finally:
+            with self.lock:
+                self._stream_busy = False
+
     # ---- state snapshot for the HTTP server ---------------------------
 
     def snapshot(self) -> dict:
@@ -790,6 +854,7 @@ class Recorder:
                 "disk_free_gb": self.disk_free_gb,
                 "min_free_gb": self.config.min_free_gb,
                 "latest_frame_path": self.latest_frame_path,
+                "latest_stream_path": self.latest_stream_path,
                 "segment_seconds": self.config.segment_seconds,
                 "crf": self.config.crf,
                 "fps": self.config.fps,

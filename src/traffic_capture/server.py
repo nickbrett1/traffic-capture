@@ -47,11 +47,6 @@ code{font-size:.92em;background:var(--bg-sunken);border:1px solid var(--line);bo
 mark{background:var(--mark-bg);color:var(--mark);border-radius:2px;padding:0 1px}
 @media (max-width:600px){body{font-size:12.5px}}
 /* traffic-capture status page */
-.codings{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:8px}
-.coding{padding:10px 12px}
-.coding .micro{margin-bottom:4px}
-.coding p{margin:0;color:var(--ink-dim);font-size:12px}
-.coding code{white-space:nowrap}
 .topbar{position:sticky;top:0;z-index:10;background:var(--bg-overlay);border-bottom:1px solid var(--line);padding-top:var(--safe-top)}
 .topbar .wrap{padding-top:10px;padding-bottom:10px}
 .bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -210,10 +205,15 @@ def render_status_page(snap: dict) -> str:
     rows_html = "\n".join(
         f'<tr><th>{_esc(k)}</th><td class="val">{v}</td></tr>' for k, v in rows
     )
-    img_html = (
-        f'<img src="/latest.jpg?t={int(now)}" alt="latest full frame">'
+    guard_img = (
+        f'<img src="/latest.jpg?t={int(now)}" alt="latest guard frame">'
         if snap.get("latest_frame_path")
         else '<p class="empty">No guard frame captured yet.</p>'
+    )
+    stream_img = (
+        f'<img src="/latest-stream.jpg?t={int(now)}" alt="latest traffic stream frame">'
+        if snap.get("latest_stream_path")
+        else '<p class="empty">No stream frame captured yet.</p>'
     )
     return f"""<!doctype html>
 <html lang="en">
@@ -242,27 +242,19 @@ def render_status_page(snap: dict) -> str:
 </header>
 <main class="wrap">
 <p class="lede">Highway traffic recorder</p>
-<p class="sub-lede">Live status of the ustreamer stream on tiny and what it writes to ryzen: the road-band video, plus an in-recorder guard that checks the camera has not moved.</p>
-<h2 class="section-title">What is recorded</h2>
-<div class="codings">
-<div class="card coding">
-<div class="micro">1 · Traffic stream — video</div>
-<p><code>segments/YYYY/MM/DD/*.mp4</code> — road-band crop of the 4K frame (rows 940–1480 → 3840×540), 5 fps, H.264 CRF {snap['crf']}, in {_fmt_interval(float(snap['segment_seconds']))} segments, with a per-frame <code>.jsonl</code> sidecar and a <code>.json</code> manifest. This is what the detector is re-run over.</p>
+<h2 class="section-title">Latest traffic stream</h2>
+<div class="card still">
+{stream_img}
 </div>
-<div class="card coding">
-<div class="micro">2 · Camera position guard</div>
-<p><code>guard/reference.jpg</code> baseline plus a full-frame check every {_esc(_fmt_interval(guard.get('interval_seconds', 3600.0)))}: landmarks R2 and L1 (below the road band) are template-matched, and drift over {_esc(f"{guard.get('tolerance_px', 8):g}")} px sets <code>moved</code>, writes one evidence still to <code>guard/trips/</code> and alerts on ntfy. Nothing is archived unless the camera moves.</p>
-</div>
+<h2 class="section-title">Latest guard frame</h2>
+<div class="card still">
+{guard_img}
 </div>
 <h2 class="section-title">Recorder</h2>
 <div class="card">
 <table class="stats">
 {rows_html}
 </table>
-</div>
-<h2 class="section-title">Latest full frame (rolling guard/latest.jpg)</h2>
-<div class="card still">
-{img_html}
 </div>
 <footer class="micro" style="margin-top:12px">Refreshes every 10 s</footer>
 </main>
@@ -358,7 +350,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, "text/html; charset=utf-8", body)
             return
         if path == "/latest.jpg":
-            self._serve_latest_jpg()
+            self._serve_latest("latest_frame_path")
+            return
+        if path == "/latest-stream.jpg":
+            self._serve_latest("latest_stream_path")
             return
         if path == "/manifest.webmanifest":
             self._send(
@@ -380,24 +375,24 @@ class _Handler(BaseHTTPRequestHandler):
                 return
         self._send(404, "text/plain", b"not found\n")
 
-    def _serve_latest_jpg(self) -> None:
+    def _serve_latest(self, key: str) -> None:
         rec = self.recorder
         snap = rec.snapshot()
-        still = snap.get("latest_frame_path")
-        if not still:
-            self._send(404, "text/plain", b"no still yet\n")
+        image_path = snap.get(key)
+        if not image_path:
+            self._send(404, "text/plain", b"no frame yet\n")
             return
         try:
-            still_path = Path(still).resolve()
+            resolved = Path(image_path).resolve()
             root = Path(rec.config.output_dir).resolve()
-            still_path.relative_to(root)
+            resolved.relative_to(root)
         except (OSError, ValueError):
-            self._send(404, "text/plain", b"no still yet\n")
+            self._send(404, "text/plain", b"no frame yet\n")
             return
         try:
-            data = still_path.read_bytes()
+            data = resolved.read_bytes()
         except OSError:
-            self._send(404, "text/plain", b"no still yet\n")
+            self._send(404, "text/plain", b"no frame yet\n")
             return
         self._send(200, "image/jpeg", data)
 
