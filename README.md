@@ -47,9 +47,11 @@ on ryzen and writes to `/datasets/highway-traffic`:
   the full frame every `CAPTURE_GUARD_INTERVAL_SECONDS` (default 3600). Baselines are kept
   per local hour of day (`CAPTURE_DISPLAY_TZ`, default `America/New_York`) under
   `guard/baselines/HH.jpg`, so each check matches the scene at a similar time of day.
-  Matching runs on Sobel edge maps (lighting-invariant), template-matching two locked
-  landmarks (R2, L1, below the road band) and computing drift in 1920×1080 guard-frame
-  pixels. If the current hour has no baseline yet, the first good frame seeds it; a
+  Matching runs on signed image gradients (gx, gy) with normalised cross-correlation
+  over 240×240 px templates at two locked landmarks (R2, L1, below the road band),
+  giving drift in 1920×1080 guard-frame pixels. A match whose peak is not clearly
+  above the runner-up offset (a ridge/aperture patch) is treated as ambiguous rather
+  than trusted for drift, so a soft patch cannot produce a false `moved`. If the current hour has no baseline yet, the first good frame seeds it; a
   baseline is refreshed from the current frame only on an `ok` check with drift ≤ 2 px,
   so a slow camera walk cannot be absorbed. No baselines at all (fresh volume or after
   deleting `guard/baselines/`) bootstraps from the next frame at the current hour. Drift
