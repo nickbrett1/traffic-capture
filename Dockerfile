@@ -43,5 +43,6 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=10s CMD curl -fsS "http:
 # Run as uid/gid 1000 (nick) so files written into the /srv/datasets bind mount
 # are owned by 1000:1000 on ryzen instead of root (see work order §4).
 ENV HOME=/tmp
+RUN mkdir -p /datasets/highway-traffic && chown -R 1000:1000 /datasets
 USER 1000:1000
 CMD ["python","-m","traffic_capture","--host","0.0.0.0","--port","8860"]
