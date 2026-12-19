@@ -114,6 +114,12 @@ def iso_mtime(path: str) -> str:
         return "n/a"
 
 
+def _fmt_duration(seconds: float) -> str:
+    total = int(round(seconds))
+    m, sec = divmod(max(0, total), 60)
+    return f"{m}:{sec:02d}"
+
+
 def _fmt_interval(seconds: float) -> str:
     if seconds >= 3600 and seconds % 3600 == 0:
         h = int(seconds // 3600)
@@ -142,7 +148,16 @@ def render_status_page(snap: dict) -> str:
 
     cur = snap["current_segment"]
     if cur:
-        cur_text = f"{cur['stamp']} — {cur['frames']} frames"
+        seg_total = float(snap["segment_seconds"])
+        elapsed = float(cur.get("elapsed_s", 0.0))
+        fill = cur.get("fill_pct")
+        if fill is None:
+            fill = min(100.0, elapsed / max(1.0, seg_total) * 100.0)
+        cur_text = (
+            f"{cur['stamp']} — {cur['frames']} frames — "
+            f"{_fmt_duration(elapsed)} / {_fmt_duration(seg_total)} "
+            f"({fill:.0f}% full)"
+        )
     else:
         cur_text = "none"
 

@@ -101,6 +101,11 @@ def test_records_segments_and_status(tmp_path):
         assert snap["gaps_today"] == 0
         html = render_status_page(snap)
         assert "traffic-capture" in html
+        cur = snap["current_segment"]
+        assert cur is not None
+        assert "elapsed_s" in cur and "fill_pct" in cur
+        assert 0.0 <= cur["fill_pct"] <= 100.0
+        assert "% full" in html
     finally:
         rec.stop()
         frames.running = False

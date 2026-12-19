@@ -825,10 +825,14 @@ class Recorder:
             seg = self.segment
             current = None
             if seg is not None:
+                elapsed = max(0.0, now - seg.start_wall)
+                seg_seconds = max(1, self.config.segment_seconds)
                 current = {
                     "stamp": seg.stamp,
                     "start": iso_ms(seg.start_wall),
                     "frames": seg.frames,
+                    "elapsed_s": round(elapsed, 1),
+                    "fill_pct": round(min(100.0, elapsed / seg_seconds * 100.0), 1),
                     "path": str(seg.mp4_path),
                 }
             snap = {
