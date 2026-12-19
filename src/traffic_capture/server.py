@@ -277,11 +277,9 @@ def render_status_page(snap: dict) -> str:
     else:
         gap_text = "none"
 
-    still_ts = ""
     guard_taken = ""
     if snap.get("latest_frame_path"):
         guard_mtime = _fmt_local_mtime(snap["latest_frame_path"], tz_name, now_local)
-        still_ts = f"rolling frame at {guard_mtime}"
         checked = (snap.get("guard") or {}).get("checked_at")
         guard_taken = _fmt_local_iso(checked, tz_name, now_local) if checked else guard_mtime
 
@@ -331,7 +329,6 @@ def render_status_page(snap: dict) -> str:
             f'<span class="pill {g_cls}">{_esc(g_state)}</span> '
             f'<span class="hint">{_esc(g_text)}</span>',
         ),
-        ("Latest full frame (rolling)", _esc(still_ts or "none")),
         (
             "Config",
             _esc(
