@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="traffic-capture">
+  <title>traffic-capture</title>
+  <rect x="0.0" y="0.0" width="64.0" height="64.0" rx="14.0" fill="#1e293b" />
+  <rect x="0.65" y="0.65" width="62.7" height="62.7" rx="13.35" fill="#0b1220" />
+  <rect x="18.5" y="5.5" width="27.0" height="53.0" rx="11.0" fill="#38bdf8" />
+  <rect x="20.2" y="7.2" width="23.6" height="49.6" rx="9.3" fill="#0b1220" />
+  <circle cx="32.0" cy="20.0" r="5.0" fill="#f87171" />
+  <circle cx="32.0" cy="32.0" r="5.0" fill="#fcd34d" />
+  <circle cx="32.0" cy="44.0" r="5.0" fill="#34d399" />
+</svg>

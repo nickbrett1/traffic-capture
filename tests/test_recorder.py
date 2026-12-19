@@ -258,6 +258,25 @@ def test_http_surface(tmp_path):
         assert s.status_code == 200
         assert "text/html" in s.headers["content-type"]
         assert "Recording" in s.text
+        # house style tokens + iOS/PWA icon wiring
+        assert "--bg:#0b1220" in s.text
+        assert 'rel="apple-touch-icon" href="/apple-touch-icon.png"' in s.text
+        assert 'rel="manifest" href="/manifest.webmanifest"' in s.text
+        assert 'name="apple-mobile-web-app-capable" content="yes"' in s.text
+        icon = httpx.get(base + "/apple-touch-icon.png")
+        assert icon.status_code == 200
+        assert icon.headers["content-type"] == "image/png"
+        assert icon.content[:8] == b"\x89PNG\r\n\x1a\n"
+        assert httpx.get(base + "/favicon.svg").status_code == 200
+        assert httpx.get(base + "/favicon.png").status_code == 200
+        assert httpx.get(base + "/icon-192.png").status_code == 200
+        assert httpx.get(base + "/icon-512.png").status_code == 200
+        assert httpx.get(base + "/icon-maskable-512.png").status_code == 200
+        man = httpx.get(base + "/manifest.webmanifest")
+        assert man.status_code == 200
+        assert "/apple-touch-icon" not in man.text
+        assert man.json()["icons"][0]["src"] == "/icon-192.png"
+        assert httpx.get(base + "/nope.png").status_code == 404
         root = httpx.get(base + "/", follow_redirects=False)
         assert root.status_code == 302 and root.headers["location"] == "/status"
     finally:

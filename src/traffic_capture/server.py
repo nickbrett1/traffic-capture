@@ -13,14 +13,55 @@ from pathlib import Path
 
 from .recorder import Recorder
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# House theme: the tokens and base rules of ui-registry @nb/theme
+# (http://ryzen:3012/r/theme.json?version=1.18.0), inlined verbatim so the
+# page stays a single self-contained HTML document with no build step or
+# external CSS fetch. Page-specific rules follow the theme rules.
 STATUS_PAGE_CSS = """
-body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:1.5rem;background:#f7f7f8;color:#1b1b1f}
-h1{font-size:1.25rem;margin:0 0 1rem}
-table{border-collapse:collapse;margin-bottom:1.25rem;background:#fff;min-width:26rem}
-th,td{text-align:left;padding:.4rem .7rem;border-bottom:1px solid #e3e3e8;font-size:.95rem}
-th{width:14rem;color:#555;font-weight:600}
-.good{color:#0a7a2f}.bad{color:#b3261e}
-img{max-width:100%;border:1px solid #ccc;border-radius:4px}
+:root{color-scheme:dark;--bg:#0b1220;--bg-raised:rgba(30,41,59,.72);--bg-sunken:rgba(2,6,16,.45);--bg-hover:rgba(51,65,85,.6);--bg-selected:#3b4a63;--bg-overlay:rgba(11,18,32,.95);--line:rgba(148,163,184,.16);--line-strong:rgba(148,163,184,.3);--ink:#e2e8f0;--ink-dim:#cbd5e1;--ink-muted:rgba(226,232,240,.62);--ink-faint:rgba(226,232,240,.42);--ink-strong:#f1f5f9;--accent:#38bdf8;--accent-soft:rgba(56,189,248,.16);--accent-line:rgba(56,189,248,.45);--accent-line-strong:rgba(56,189,248,.62);--ok:#34d399;--ok-bg:rgba(52,211,153,.18);--warn:#fb923c;--warn-bg:rgba(251,146,60,.18);--bad:#f87171;--bad-bg:rgba(248,113,113,.22);--neutral:#94a3b8;--neutral-bg:rgba(148,163,184,.16);--mark:#fcd34d;--mark-bg:rgba(252,211,77,.2);--safe-top:env(safe-area-inset-top,0px);--safe-right:env(safe-area-inset-right,0px);--safe-bottom:env(safe-area-inset-bottom,0px);--safe-left:env(safe-area-inset-left,0px);--tap:2rem;--radius:8px;--radius-sm:6px;--radius-pill:999px;--sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+html,body{background:var(--bg);-webkit-text-size-adjust:100%}
+body{margin:0;font-family:var(--sans);font-size:13px;line-height:1.45;color:var(--ink);-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:2px}
+img,svg,video,canvas,iframe,table{max-width:100%}
+code,kbd,.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{font-size:.92em;background:var(--bg-sunken);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+::selection{background:rgba(125,211,252,.28)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:3px}
+.micro{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-muted)}
+.section-title{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-muted);margin:16px 0 6px}
+.lede{margin:0 0 4px;font-size:15px;font-weight:600;letter-spacing:-.005em;color:var(--ink)}
+.sub-lede{margin:0 0 16px;color:var(--ink-muted);max-width:60ch}
+.card{background:var(--bg-raised);border:1px solid var(--line);border-radius:var(--radius)}
+.pill{display:inline-block;font-size:10px;font-weight:600;padding:1px 7px;border-radius:var(--radius-pill);white-space:nowrap;background:var(--neutral-bg);color:var(--neutral)}
+.pill.ok{background:var(--ok-bg);color:var(--ok)}
+.pill.warn{background:var(--warn-bg);color:var(--warn)}
+.pill.bad{background:var(--bad-bg);color:var(--bad)}
+.pill.info{background:var(--accent-soft);color:var(--accent)}
+.hint{color:var(--ink-muted);font-size:11px}
+.quiet{color:var(--ink-faint)}
+.muted{color:var(--ink-muted)}
+mark{background:var(--mark-bg);color:var(--mark);border-radius:2px;padding:0 1px}
+@media (max-width:600px){body{font-size:12.5px}}
+/* traffic-capture status page */
+.topbar{position:sticky;top:0;z-index:10;background:var(--bg-overlay);border-bottom:1px solid var(--line);padding:calc(10px + var(--safe-top)) 0 10px}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.wordmark{font-weight:600;letter-spacing:-.005em;color:var(--ink-strong)}
+.wrap{max-width:68rem;margin:0 auto;padding:16px calc(16px + var(--safe-right)) calc(24px + var(--safe-bottom)) calc(16px + var(--safe-left))}
+.stats{margin:0;width:100%}
+.stats tr{border-bottom:1px solid var(--line)}
+.stats tr:last-child{border-bottom:0}
+.stats th{text-align:left;padding:8px 12px;width:15rem;vertical-align:baseline;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-muted)}
+.stats td{padding:8px 12px 8px 0;color:var(--ink);font-variant-numeric:tabular-nums}
+.stats td.val{font-family:var(--mono);font-size:12px}
+.still{padding:10px}
+.still img{display:block;width:100%;height:auto;border-radius:var(--radius-sm);border:1px solid var(--line)}
+.still .empty{padding:16px;color:var(--ink-muted)}
+footer{padding-top:4px}
+@media (max-width:600px){.stats th{display:block;width:auto;padding:8px 12px 0}.stats td{display:block;padding:0 12px 8px}}
 """
 
 
@@ -36,6 +77,34 @@ def _fmt_bytes(n: float) -> str:
     return f"{n:.1f} TB"
 
 
+def _static_bytes(name: str) -> bytes | None:
+    path = STATIC_DIR / name
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+MANIFEST = json.dumps(
+    {
+        "name": "traffic-capture",
+        "short_name": "traffic",
+        "description": "Highway traffic recorder status page.",
+        "start_url": "/status",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#0b1220",
+        "theme_color": "#0b1220",
+        "icons": [
+            {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+            {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            {"src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ],
+    },
+    indent=2,
+)
+
+
 def render_status_page(snap: dict) -> str:
     now = snap["now"]
     mid = datetime.fromtimestamp(now, tz=UTC)
@@ -45,10 +114,10 @@ def render_status_page(snap: dict) -> str:
     extrap_gb_day = (bytes_today / elapsed_today) * 86400 / 1e9
 
     recording = bool(snap["recording"])
-    rec_text = "recording" if recording else "NOT recording"
+    rec_text = "recording" if recording else "not recording"
     if snap.get("stopped_reason"):
-        rec_text += f" ({snap['stopped_reason']})"
-    rec_cls = "good" if recording else "bad"
+        rec_text += f" — {snap['stopped_reason']}"
+    pill_cls = "ok" if recording else "bad"
 
     age = snap["last_frame_age_s"]
     age_text = "n/a" if age is None else f"{age:.2f} s"
@@ -77,7 +146,7 @@ def render_status_page(snap: dict) -> str:
         still_ts = Path(snap["latest_still_path"]).stem
 
     rows = [
-        ("Recording", f'<span class="{rec_cls}">{_esc(rec_text)}</span>'),
+        ("Recording", f'<span class="pill {pill_cls}">{_esc(rec_text)}</span>'),
         ("Last frame age", _esc(age_text)),
         ("Current segment", _esc(cur_text)),
         ("Segments written today (UTC)", _esc(snap["segments_today"])),
@@ -92,32 +161,67 @@ def render_status_page(snap: dict) -> str:
         ("Config", _esc(f"{snap['fps']} fps, CRF {snap['crf']}, segment {snap['segment_seconds']} s")),
     ]
     rows_html = "\n".join(
-        f"<tr><th>{_esc(k)}</th><td>{v}</td></tr>" for k, v in rows
+        f'<tr><th>{_esc(k)}</th><td class="val">{v}</td></tr>' for k, v in rows
     )
     img_html = (
         f'<img src="/latest.jpg?t={int(now)}" alt="newest still">'
         if snap.get("latest_still_path")
-        else "<p>No still captured yet.</p>"
+        else '<p class="empty">No still captured yet.</p>'
     )
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="10">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>traffic-capture status</title>
+<meta http-equiv="refresh" content="10">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="traffic-capture">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <style>{STATUS_PAGE_CSS}</style>
 </head>
 <body>
-<h1>traffic-capture — status</h1>
-<table>
+<header class="topbar">
+<div class="wrap bar">
+<span class="wordmark">traffic-capture</span>
+<span class="pill {pill_cls}">{_esc(rec_text)}</span>
+</div>
+</header>
+<main class="wrap">
+<p class="lede">Highway traffic recorder</p>
+<p class="sub-lede">Live status of the ustreamer stream on tiny and the segments written to ryzen.</p>
+<h2 class="section-title">Recorder</h2>
+<div class="card">
+<table class="stats">
 {rows_html}
 </table>
-<h2 style="font-size:1rem">Newest still</h2>
+</div>
+<h2 class="section-title">Newest still</h2>
+<div class="card still">
 {img_html}
+</div>
+<footer class="micro" style="margin-top:12px">Refreshes every 10 s</footer>
+</main>
 </body>
 </html>
 """
+
+
+STATIC_ROUTES = {
+    "/favicon.svg": "image/svg+xml",
+    "/favicon.png": "image/png",
+    "/favicon-64.png": "image/png",
+    "/apple-touch-icon.png": "image/png",
+    "/icon-192.png": "image/png",
+    "/icon-512.png": "image/png",
+    "/icon-maskable-512.png": "image/png",
+}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -130,7 +234,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if not extra or "Cache-Control" not in extra:
+            self.send_header("Cache-Control", "no-store")
         if extra:
             for k, v in extra.items():
                 self.send_header(k, v)
@@ -192,6 +297,24 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/latest.jpg":
             self._serve_latest_jpg()
             return
+        if path == "/manifest.webmanifest":
+            self._send(
+                200,
+                "application/manifest+json",
+                MANIFEST.encode("utf-8"),
+                {"Cache-Control": "public, max-age=3600"},
+            )
+            return
+        if path in STATIC_ROUTES:
+            data = _static_bytes(path.lstrip("/"))
+            if data is not None:
+                self._send(
+                    200,
+                    STATIC_ROUTES[path],
+                    data,
+                    {"Cache-Control": "public, max-age=86400"},
+                )
+                return
         self._send(404, "text/plain", b"not found\n")
 
     def _serve_latest_jpg(self) -> None:
