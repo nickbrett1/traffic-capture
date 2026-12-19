@@ -8,8 +8,10 @@ from __future__ import annotations
 import html
 import json
 from datetime import UTC, datetime
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .recorder import Recorder
 
@@ -106,6 +108,42 @@ MANIFEST = json.dumps(
 )
 
 
+@lru_cache(maxsize=8)
+def _zone(name: str):
+    try:
+        return ZoneInfo(name or "America/New_York")
+    except Exception:  # noqa: BLE001 - missing tzdata falls back to UTC
+        return UTC
+
+
+def _fmt_local_dt(dt: datetime, tz_name: str, now_local: datetime) -> str:
+    loc = dt.astimezone(_zone(tz_name))
+    if loc.date() == now_local.date():
+        return loc.strftime("%H:%M:%S %Z")
+    return loc.strftime("%Y-%m-%d %H:%M %Z")
+
+
+def _fmt_local_iso(value: str | None, tz_name: str, now_local: datetime) -> str:
+    if not value:
+        return "n/a"
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return str(value)
+    return _fmt_local_dt(dt, tz_name, now_local)
+
+
+def _fmt_local_mtime(path: str, tz_name: str, now_local: datetime) -> str:
+    try:
+        return _fmt_local_dt(
+            datetime.fromtimestamp(Path(path).stat().st_mtime, tz=UTC),
+            tz_name,
+            now_local,
+        )
+    except OSError:
+        return "n/a"
+
+
 def iso_mtime(path: str) -> str:
     try:
         dt = datetime.fromtimestamp(Path(path).stat().st_mtime, tz=UTC)
@@ -131,7 +169,9 @@ def _fmt_interval(seconds: float) -> str:
 
 def render_status_page(snap: dict) -> str:
     now = snap["now"]
+    tz_name = snap.get("display_tz") or "America/New_York"
     mid = datetime.fromtimestamp(now, tz=UTC)
+    now_local = mid.astimezone(_zone(tz_name))
     elapsed_today = mid.hour * 3600 + mid.minute * 60 + mid.second
     elapsed_today = max(1, elapsed_today)
     bytes_today = snap["bytes_today"]
@@ -153,8 +193,9 @@ def render_status_page(snap: dict) -> str:
         fill = cur.get("fill_pct")
         if fill is None:
             fill = min(100.0, elapsed / max(1.0, seg_total) * 100.0)
+        started = _fmt_local_iso(cur.get("start"), tz_name, now_local)
         cur_text = (
-            f"{cur['stamp']} — {cur['frames']} frames — "
+            f"started {started} — {cur['frames']} frames — "
             f"{_fmt_duration(elapsed)} / {_fmt_duration(seg_total)} "
             f"({fill:.0f}% full)"
         )
@@ -167,8 +208,13 @@ def render_status_page(snap: dict) -> str:
 
     last_gap = snap.get("last_gap")
     if last_gap:
+        gap_to = (
+            _fmt_local_iso(last_gap.get("to"), tz_name, now_local)
+            if last_gap.get("to")
+            else "open"
+        )
         gap_text = (
-            f"{last_gap.get('from')} → {last_gap.get('to') or 'open'} "
+            f"{_fmt_local_iso(last_gap.get('from'), tz_name, now_local)} → {gap_to} "
             f"({last_gap.get('reason')})"
         )
     else:
@@ -176,7 +222,10 @@ def render_status_page(snap: dict) -> str:
 
     still_ts = ""
     if snap.get("latest_frame_path"):
-        still_ts = f"rolling frame at {iso_mtime(snap['latest_frame_path'])}"
+        still_ts = (
+            "rolling frame at "
+            f"{_fmt_local_mtime(snap['latest_frame_path'], tz_name, now_local)}"
+        )
 
     guard = snap.get("guard") or {}
     g_state = guard.get("state") or "unknown"
@@ -186,7 +235,9 @@ def render_status_page(snap: dict) -> str:
     if g_drift is not None:
         g_parts.append(f"drift {g_drift:.1f} px at {guard.get('landmark') or 'n/a'}")
     if guard.get("checked_at"):
-        g_parts.append(f"checked {guard['checked_at']}")
+        g_parts.append(
+            f"checked {_fmt_local_iso(guard['checked_at'], tz_name, now_local)}"
+        )
     g_parts.append(f"tolerance {guard.get('tolerance_px', snap.get('guard_tolerance_px', 8)):g} px")
     g_text = " · ".join(g_parts)
 
@@ -194,9 +245,9 @@ def render_status_page(snap: dict) -> str:
         ("Recording", f'<span class="pill {pill_cls}">{_esc(rec_text)}</span>'),
         ("Last frame age", _esc(age_text)),
         ("Current segment", _esc(cur_text)),
-        ("Segments written today (UTC)", _esc(snap["segments_today"])),
+        ("Segments written today", _esc(snap["segments_today"])),
         (
-            "Bytes written today (UTC)",
+            "Bytes written today",
             _esc(f"{_fmt_bytes(bytes_today)} — ~{extrap_gb_day:.2f} GB/day extrapolated"),
         ),
         ("Disk free", _esc(f"{free_text} ({disk_guard})")),

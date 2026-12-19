@@ -106,6 +106,11 @@ def test_records_segments_and_status(tmp_path):
         assert "elapsed_s" in cur and "fill_pct" in cur
         assert 0.0 <= cur["fill_pct"] <= 100.0
         assert "% full" in html
+        assert "started " in html
+        # Segment start is rendered in the configured display timezone, not as a raw UTC stamp.
+        assert cur["stamp"] not in html
+        tz = snap["display_tz"]
+        assert tz
     finally:
         rec.stop()
         frames.running = False

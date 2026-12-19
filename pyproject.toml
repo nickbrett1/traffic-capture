@@ -8,6 +8,7 @@ dependencies = [
     "httpx",
     "pillow",
     "numpy",
+    "tzdata",
 ]
 
 [project.optional-dependencies]

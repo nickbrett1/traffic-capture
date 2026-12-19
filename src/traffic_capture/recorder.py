@@ -862,6 +862,7 @@ class Recorder:
                 "segment_seconds": self.config.segment_seconds,
                 "crf": self.config.crf,
                 "fps": self.config.fps,
+                "display_tz": self.config.display_tz,
                 "guard": {
                     **self._guard_info,
                     "landmarks": dict(self._guard_info.get("landmarks") or {}),
