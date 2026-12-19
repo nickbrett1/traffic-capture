@@ -731,7 +731,11 @@ def test_retention_progress_in_snapshot(tmp_path):
     html = render_status_page(snap)
     assert "3 of 90 days (3%)" in html
     assert "— 3 segments" in html
-    assert 'class="bar' in html
+    assert 'class="card hero"' in html
+    assert 'class="pbar' in html
+    # Retention progress sits above the images and the recorder table.
+    assert html.index("Retention progress") < html.index("Latest traffic stream")
+    assert html.index("Retention progress") < html.index("Recorder</h2>")
     oldest_fmt = (today - timedelta(days=2)).strftime("%a %d %b %Y")
     assert f"oldest {oldest_fmt}" in html
     # No gaps recorded yet: the Last gap row is hidden.

@@ -32,9 +32,6 @@ img,svg,video,canvas,iframe,table{max-width:100%}
 code,kbd,.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
 code{font-size:.92em;background:var(--bg-sunken);border:1px solid var(--line);border-radius:4px;padding:0 4px}
 ::selection{background:rgba(125,211,252,.28)}
-.bar{display:inline-block;width:140px;height:8px;border-radius:999px;background:var(--bg-sunken);border:1px solid var(--line);vertical-align:middle;margin-right:8px;overflow:hidden}
-.bar>i{display:block;height:100%;background:var(--accent)}
-.bar.ok>i{background:var(--ok)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:3px}
 .micro{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-muted)}
 .section-title{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-muted);margin:16px 0 6px}
@@ -68,6 +65,14 @@ mark{background:var(--mark-bg);color:var(--mark);border-radius:2px;padding:0 1px
 .still img{display:block;width:100%;height:auto;border-radius:var(--radius-sm);border:1px solid var(--line)}
 .still button.zoom::after{content:"\u26f6 full screen";position:absolute;right:10px;bottom:10px;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;padding:2px 7px;border-radius:var(--radius-pill);background:rgba(11,18,32,.72);color:var(--ink);border:1px solid var(--line-strong);pointer-events:none}
 .still .empty{padding:16px;color:var(--ink-muted)}
+.hero{padding:14px 16px;margin-top:12px;border-color:var(--accent-line);background:linear-gradient(180deg,var(--accent-soft),transparent 70%),var(--bg-raised)}
+.hero-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+.hero-pct{font-size:22px;font-weight:700;letter-spacing:-.02em;color:var(--ink-strong);font-variant-numeric:tabular-nums}
+.hero-pct.ok{color:var(--ok)}
+.pbar{display:block;width:100%;height:14px;border-radius:999px;background:var(--bg-sunken);border:1px solid var(--line);overflow:hidden}
+.pbar>i{display:block;height:100%;background:var(--accent);border-radius:999px}
+.pbar.ok>i{background:var(--ok)}
+.hero-line{margin-top:10px;font-family:var(--mono);font-size:12px;color:var(--ink-dim)}
 .fs{position:fixed;inset:0;z-index:100;background:#000;display:flex;align-items:center;justify-content:center;cursor:zoom-out;padding:calc(8px + var(--safe-top)) calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(8px + var(--safe-left))}
 .fs[hidden]{display:none}
 .fs img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;border:0;border-radius:0}
@@ -203,19 +208,20 @@ def _disk_cell(snap: dict, extrap_gb_day: float) -> str:
     return _esc(" — ".join(parts))
 
 
-def _retention_cell(snap: dict) -> str:
-    """Progress bar + summary of retained days against the retention target."""
+def _retention_hero(snap: dict) -> str:
+    """Prominent top card: retained-days progress towards the retention target."""
     target = int(snap.get("retention_days") or 0)
     ret = snap.get("retention") or {}
     if target <= 0:
-        return _esc("retention disabled")
+        return (
+            '<section class="card hero"><div class="hero-line">'
+            "retention disabled</div></section>"
+        )
     have = int(ret.get("day_count") or 0)
     pct = max(0.0, min(100.0, have / target * 100.0))
     reached = bool(ret.get("alerted")) or have >= target
-    bar_cls = "ok" if reached else "accent"
-    bar = (
-        f'<span class="bar {bar_cls}"><i style="width:{pct:.1f}%"></i></span>'
-    )
+    cls = "ok" if reached else ""
+    bar = f'<span class="pbar {cls}"><i style="width:{pct:.1f}%"></i></span>'
     text = f"{have} of {target} days ({pct:.0f}%)"
     if ret.get("segments") is not None:
         text += f" — {ret['segments']} segments"
@@ -228,7 +234,16 @@ def _retention_cell(snap: dict) -> str:
         except ValueError:
             oldest_fmt = oldest
         text += f" — oldest {oldest_fmt}"
-    return f"{bar} {_esc(text)}"
+    return (
+        '<section class="card hero">'
+        '<div class="hero-head">'
+        '<span class="micro">Retention progress</span>'
+        f'<span class="hero-pct {cls}">{pct:.0f}%</span>'
+        "</div>"
+        f"{bar}"
+        f'<div class="hero-line">{_esc(text)}</div>'
+        "</section>"
+    )
 
 
 def render_status_page(snap: dict) -> str:
@@ -319,7 +334,6 @@ def render_status_page(snap: dict) -> str:
             "Bytes written today",
             _esc(f"{_fmt_bytes(bytes_today)} — ~{extrap_gb_day:.2f} GB/day extrapolated"),
         ),
-        ("Retention progress", _retention_cell(snap)),
         ("Disk space", _esc(disk_text)),
         ("Gaps today", _esc(snap["gaps_today"])),
     ]
@@ -385,7 +399,8 @@ def render_status_page(snap: dict) -> str:
 </div>
 </header>
 <main class="wrap">
-<p class="lede">Highway traffic recorder</p>
+{_retention_hero(snap)}
+<p class="lede" style="margin-top:16px">Highway traffic recorder</p>
 <h2 class="section-title">Latest traffic stream <span class="quiet" style="text-transform:none;letter-spacing:0">— taken {_esc(stream_taken or "n/a")}</span></h2>
 <div class="card still">
 {stream_img}
