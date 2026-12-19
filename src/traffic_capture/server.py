@@ -191,9 +191,6 @@ def render_status_page(snap: dict) -> str:
         rec_text += f" — {snap['stopped_reason']}"
     pill_cls = "ok" if recording else "bad"
 
-    age = snap["last_frame_age_s"]
-    age_text = "n/a" if age is None else f"{age:.2f} s"
-
     cur = snap["current_segment"]
     if cur:
         seg_total = float(snap["segment_seconds"])
@@ -265,7 +262,6 @@ def render_status_page(snap: dict) -> str:
 
     rows = [
         ("Recording", f'<span class="pill {pill_cls}">{_esc(rec_text)}</span>'),
-        ("Last frame age", _esc(age_text)),
         ("Current segment", _esc(cur_text)),
         ("Segments written today", _esc(snap["segments_today"])),
         (
