@@ -5,7 +5,7 @@ Layout under CAPTURE_OUTPUT_DIR (/datasets/highway-traffic):
     segments/YYYY/MM/DD/YYYYMMDDTHHMMSSZ.mp4     # 3840x540, 5 fps, libx264
     segments/YYYY/MM/DD/YYYYMMDDTHHMMSSZ.jsonl   # per-frame arrivals (sidecar)
     segments/YYYY/MM/DD/YYYYMMDDTHHMMSSZ.json    # manifest (completion marker)
-    guard/reference.jpg                          # baseline full frame (1920x1080)
+    guard/baselines/HH.jpg                       # one full frame per local hour (00-23)
     guard/latest.jpg                             # rolling full frame, overwritten
     guard/trips/YYYYMMDDTHHMMSSZ.jpg             # evidence, only on a trip
     stream/latest.jpg                            # rolling road-band frame, overwritten
@@ -27,7 +27,9 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from PIL import Image
 
@@ -44,6 +46,10 @@ from .mjpeg import MjpegStream, StreamError
 
 log = logging.getLogger("traffic_capture.recorder")
 
+# Refresh the current hour's baseline only on a healthy check with tiny drift,
+# so a slow camera walk cannot be absorbed into the baseline.
+BASELINE_REFRESH_MAX_DRIFT_PX = 2.0
+
 
 def utc_from_epoch(ts: float) -> datetime:
     return datetime.fromtimestamp(ts, tz=UTC)
@@ -57,6 +63,31 @@ def iso_ms(ts: float) -> str:
 def day_parts(ts: float) -> tuple[str, str, str]:
     dt = utc_from_epoch(ts)
     return dt.strftime("%Y"), dt.strftime("%m"), dt.strftime("%d")
+
+
+@lru_cache(maxsize=8)
+def _zone(name: str) -> ZoneInfo | type(UTC):
+    try:
+        return ZoneInfo(name or "America/New_York")
+    except Exception:  # noqa: BLE001 - unknown zone falls back to UTC
+        return UTC
+
+
+def local_hour(ts: float, tz_name: str) -> int:
+    """Hour of day (0-23) of `ts` in the configured display timezone."""
+    return utc_from_epoch(ts).astimezone(_zone(tz_name)).hour
+
+
+def select_baseline_hour(hour: int, available: list[int]) -> int | None:
+    """Pick the baseline hour closest to `hour` on the 24-hour clock."""
+    if not available:
+        return None
+
+    def key(h: int) -> tuple[int, int]:
+        diff = abs(h - hour)
+        return min(diff, 24 - diff), (h - hour) % 24
+
+    return min(sorted(available), key=key)
 
 
 def segment_stamp(ts: float) -> str:
@@ -126,14 +157,14 @@ class Recorder:
             "tolerance_px": config.guard_tolerance_px,
             "interval_seconds": config.guard_interval_seconds,
             "enabled": config.guard_enabled,
-            "reference_at": None,
+            "baseline_hour": None,
+            "baseline_at": None,
+            "baselines": 0,
         }
         self._guard_busy = False
         self._guard_next_check_wall = 0.0
         self._guard_prev_state = "unknown"
         self._guard_last_alert_wall = 0.0
-        self._guard_ref_gray = None
-        self._guard_ref_img = None
         self._guard_executor: ThreadPoolExecutor | None = None
         self._stream_busy = False
         self._stream_next_wall = 0.0
@@ -144,7 +175,7 @@ class Recorder:
         self.segments_dir = Path(config.output_dir) / "segments"
         self.guard_dir = Path(config.output_dir) / "guard"
         self.guard_trips_dir = self.guard_dir / "trips"
-        self.guard_reference_path = self.guard_dir / "reference.jpg"
+        self.guard_baselines_dir = self.guard_dir / "baselines"
         self.guard_latest_path = self.guard_dir / "latest.jpg"
         self.stream_dir = Path(config.output_dir) / "stream"
         self.stream_latest_path = self.stream_dir / "latest.jpg"
@@ -155,6 +186,7 @@ class Recorder:
         self.segments_dir.mkdir(parents=True, exist_ok=True)
         self.guard_dir.mkdir(parents=True, exist_ok=True)
         self.guard_trips_dir.mkdir(parents=True, exist_ok=True)
+        self.guard_baselines_dir.mkdir(parents=True, exist_ok=True)
         self.stream_dir.mkdir(parents=True, exist_ok=True)
         self._seed_from_disk()
         if self.config.guard_enabled:
@@ -175,7 +207,7 @@ class Recorder:
             self._stream_executor.shutdown(wait=False, cancel_futures=True)
 
     def _seed_from_disk(self) -> None:
-        """Seed today's counters and load the guard reference / rolling frame."""
+        """Seed today's counters and locate the rolling frames."""
         now = time.time()
         y, m, d = day_parts(now)
         ddir = self.segments_dir / y / m / d
@@ -195,19 +227,6 @@ class Recorder:
                 self.latest_frame_path = str(self.guard_latest_path)
             if self.stream_latest_path.exists():
                 self.latest_stream_path = str(self.stream_latest_path)
-        # Load the existing reference (never auto-recapture it).
-        if self.config.guard_enabled and self.guard_reference_path.exists():
-            try:
-                w, h = self.config.guard_frame_width, self.config.guard_frame_height
-                img = decode_image(self.guard_reference_path.read_bytes(), w, h)
-                self._guard_ref_img = img
-                self._guard_ref_gray = to_gray(img)
-                with self.lock:
-                    self._guard_info["reference_at"] = iso_ms(
-                        self.guard_reference_path.stat().st_mtime
-                    )
-            except Exception as exc:  # noqa: BLE001 - corrupt reference must not stop the recorder
-                log.warning("guard reference load failed: %s", exc)
         self._update_disk_free()
 
     # ---- gaps ----------------------------------------------------------
@@ -608,45 +627,79 @@ class Recorder:
             with self.lock:
                 self._guard_busy = False
 
+    def _guard_baselines(self) -> dict[int, Path]:
+        """Map hour-of-day -> saved baseline JPEG under guard/baselines/."""
+        out: dict[int, Path] = {}
+        if self.guard_baselines_dir.is_dir():
+            for p in self.guard_baselines_dir.iterdir():
+                if p.suffix == ".jpg" and p.stem.isdigit():
+                    hour = int(p.stem)
+                    if 0 <= hour <= 23:
+                        out[hour] = p
+        return out
+
     def _run_guard_check(self, jpeg: bytes, wall: float) -> None:
         try:
             c = self.config
             w, h = c.guard_frame_width, c.guard_frame_height
             img = decode_image(jpeg, w, h)
+            now_hour = local_hour(wall, c.display_tz)
+            baselines = self._guard_baselines()
+            self._write_guard_latest(img)
+            hour_path = self.guard_baselines_dir / f"{now_hour:02d}.jpg"
 
-            if self._guard_ref_gray is None:
-                # First good frame: establish the baseline. Re-capturing the
-                # reference is a deliberate human act (delete reference.jpg).
-                save_jpeg(img, self.guard_reference_path, quality=c.guard_frame_quality)
-                self._write_guard_latest(img)
-                ref_gray = to_gray(img)
+            if not baselines:
+                # No baselines yet: this frame becomes the baseline for the
+                # current local hour. Re-baselining by hand = delete the
+                # baselines dir and restart (the next frame bootstraps).
+                save_jpeg(img, hour_path, quality=c.guard_frame_quality)
                 checked_at = iso_ms(time.time())
                 with self.lock:
-                    self._guard_ref_img = img
-                    self._guard_ref_gray = ref_gray
                     self._guard_info.update(
                         state="ok",
                         drift_px=0.0,
                         checked_at=checked_at,
                         landmark=None,
                         landmarks={},
-                        reference_at=checked_at,
+                        baseline_hour=now_hour,
+                        baseline_at=checked_at,
+                        baselines=1,
                     )
                     self._guard_prev_state = "ok"
-                log.info("guard reference captured: %s", self.guard_reference_path)
+                log.info(
+                    "guard baseline captured: hour=%02d path=%s", now_hour, hour_path
+                )
                 return
 
+            ref_hour = select_baseline_hour(now_hour, sorted(baselines))
+            ref_path = baselines[ref_hour]
+            ref_img = decode_image(ref_path.read_bytes(), w, h)
+            ref_at = iso_ms(ref_path.stat().st_mtime)
             frame_gray = to_gray(img)
-            self._write_guard_latest(img)
-            res = check_frame(
-                self._guard_ref_gray,
-                frame_gray,
-                w,
-                h,
-                c.guard_tolerance_px,
-            )
+            ref_gray = to_gray(ref_img)
+            res = check_frame(ref_gray, frame_gray, w, h, c.guard_tolerance_px)
             now = time.time()
             checked_at = iso_ms(now)
+
+            # Keep the rolling hourly set current: seed/refresh the baseline
+            # for the current hour, but only while the camera looks healthy
+            # and sits within a tight drift of the baseline it matched.
+            refreshed = False
+            drift = res["drift_px"]
+            if (
+                res["state"] == "ok"
+                and drift is not None
+                and drift <= min(BASELINE_REFRESH_MAX_DRIFT_PX, c.guard_tolerance_px)
+            ):
+                try:
+                    save_jpeg(img, hour_path, quality=c.guard_frame_quality)
+                    refreshed = True
+                except OSError as exc:
+                    log.warning("guard baseline write failed: %s", exc)
+            if refreshed and now_hour == ref_hour:
+                ref_at = checked_at
+            baseline_count = len(baselines) + (1 if refreshed and now_hour not in baselines else 0)
+
             with self.lock:
                 prev = self._guard_prev_state
                 self._guard_info.update(
@@ -655,14 +708,22 @@ class Recorder:
                     checked_at=checked_at,
                     landmark=res["landmark"],
                     landmarks=res["landmarks"],
+                    baseline_hour=ref_hour,
+                    baseline_at=ref_at,
+                    baselines=baseline_count,
                 )
                 self._guard_prev_state = res["state"]
             log.info(
-                "guard check: state=%s drift_px=%s landmark=%s",
+                "guard check: state=%s drift_px=%s landmark=%s baseline=%02d",
                 res["state"],
                 res["drift_px"],
                 res["landmark"],
+                ref_hour,
             )
+            if refreshed:
+                log.info(
+                    "guard baseline captured: hour=%02d path=%s", now_hour, hour_path
+                )
             evidence = None
             if res["state"] == "moved" and (
                 prev != "moved"
@@ -670,7 +731,7 @@ class Recorder:
             ):
                 # One evidence still per trip (and at most one refresh per 6 h
                 # while the camera stays moved), not one per hourly check.
-                evidence = self._write_trip_evidence(img, now)
+                evidence = self._write_trip_evidence(img, ref_img, now)
             self._maybe_alert(res, prev, checked_at, evidence, now)
         except Exception as exc:  # noqa: BLE001 - the guard must never break recording
             log.warning("guard check failed: %s", exc)
@@ -695,13 +756,11 @@ class Recorder:
             self.latest_frame_path = str(self.guard_latest_path)
             self.bytes_today += size
 
-    def _write_trip_evidence(self, img, wall: float) -> str | None:
-        if self._guard_ref_img is None:
-            return None
+    def _write_trip_evidence(self, img, ref_img, wall: float) -> str | None:
         stamp = segment_stamp(wall)
         path = self.guard_trips_dir / f"{stamp}.jpg"
         try:
-            size = write_evidence(self._guard_ref_img, img, path, note=iso_ms(wall))
+            size = write_evidence(ref_img, img, path, note=iso_ms(wall))
         except Exception as exc:  # noqa: BLE001
             log.warning("guard evidence write failed: %s", exc)
             return None

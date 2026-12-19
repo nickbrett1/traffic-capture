@@ -378,6 +378,33 @@ def test_guard_detects_shifted_frame():
     assert unmatched["state"] == "unmatched"
 
 
+def test_guard_is_tolerant_to_lighting_change():
+    """A non-linear lighting change (gamma) must not trip the guard."""
+    import numpy as np
+
+    from traffic_capture.guard import check_frame
+
+    rng = np.random.default_rng(11)
+    ref = rng.integers(0, 256, size=(1080, 1920)).astype(np.float64)
+    # Darker, lower-contrast scene: gamma 2.2 compresses the bright end.
+    dark = 255.0 * (ref / 255.0) ** 2.2
+    res = check_frame(ref, dark, 1920, 1080, tolerance_px=8)
+    assert res["state"] == "ok"
+    assert res["drift_px"] == 0.0
+
+
+def test_select_baseline_hour_picks_nearest_on_clock():
+    from traffic_capture.recorder import select_baseline_hour
+
+    assert select_baseline_hour(10, []) is None
+    assert select_baseline_hour(10, [10]) == 10
+    assert select_baseline_hour(10, [9, 13, 20]) == 9
+    assert select_baseline_hour(10, [8, 12]) in (8, 12)
+    # Wrap-around: 23:00 and 01:00 are neighbours across midnight.
+    assert select_baseline_hour(0, [23, 12]) == 23
+    assert select_baseline_hour(23, [1, 12]) == 1
+
+
 def test_guard_trip_alerts_once_and_healthz_stays_200(tmp_path):
     import httpx
 
@@ -433,16 +460,19 @@ def test_guard_trip_alerts_once_and_healthz_stays_200(tmp_path):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_address[1]}"
     try:
-        # Wait for the reference bootstrap and a baseline ok check.
+        # Wait for the baseline bootstrap and a baseline ok check.
         deadline = time.time() + 8
         while time.time() < deadline:
             g = rec.snapshot()["guard"]
-            if g["state"] == "ok" and g["reference_at"]:
+            if g["state"] == "ok" and g["baseline_at"]:
                 break
             time.sleep(0.1)
-        assert rec.snapshot()["guard"]["state"] == "ok"
+        g = rec.snapshot()["guard"]
+        assert g["state"] == "ok"
+        assert g["baseline_hour"] is not None
+        assert g["baselines"] >= 1
         out = tmp_path / "out"
-        assert (out / "guard" / "reference.jpg").exists()
+        assert (out / "guard" / "baselines" / f"{g['baseline_hour']:02d}.jpg").exists()
         assert (out / "guard" / "latest.jpg").exists()
         assert list((out / "guard" / "trips").glob("*.jpg")) == []
 

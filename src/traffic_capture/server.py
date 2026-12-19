@@ -238,6 +238,13 @@ def render_status_page(snap: dict) -> str:
         g_parts.append(
             f"checked {_fmt_local_iso(guard['checked_at'], tz_name, now_local)}"
         )
+    if guard.get("baseline_hour") is not None:
+        base = f"baseline {guard['baseline_hour']:02d}:00"
+        if guard.get("baseline_at"):
+            base += f" ({_fmt_local_iso(guard['baseline_at'], tz_name, now_local)})"
+        if guard.get("baselines"):
+            base += f" of {guard['baselines']}"
+        g_parts.append(base)
     g_parts.append(f"tolerance {guard.get('tolerance_px', snap.get('guard_tolerance_px', 8)):g} px")
     g_text = " · ".join(g_parts)
 

@@ -13,7 +13,8 @@ full frame. Coordinates here are converted to the guard frame (x0.5 for the
 
 No OpenCV: a small template patch around each landmark is matched inside a
 search window around its expected position using FFT normalised
-cross-correlation (numpy), and Pillow decodes/encodes the JPEGs.
+cross-correlation (numpy) on Sobel edge maps (so lighting changes do not move
+the score), and Pillow decodes/encodes the JPEGs.
 """
 
 from __future__ import annotations
@@ -57,6 +58,35 @@ def decode_image(data: bytes, width: int, height: int) -> Image.Image:
 
 def to_gray(img: Image.Image) -> np.ndarray:
     return np.asarray(img.convert("L"), dtype=np.float64)
+
+
+def _blur(a: np.ndarray) -> np.ndarray:
+    """Small 3x3 binomial blur to suppress sensor/JPEG noise before edges."""
+    p = np.pad(a, 1, mode="edge")
+    v = (p[:-2, :] + 2.0 * p[1:-1, :] + p[2:, :]) / 4.0
+    return (v[:, :-2] + 2.0 * v[:, 1:-1] + v[:, 2:]) / 4.0
+
+
+def edge_map(gray: np.ndarray) -> np.ndarray:
+    """Sobel gradient magnitude: lighting-invariant structure for matching.
+
+    Matching on luminance breaks when the light changes (dawn vs midday,
+    headlights, glare). Edges stay in the same place, so the template match
+    runs on this map instead of raw gray values.
+    """
+    b = _blur(gray)
+    p = np.pad(b, 1, mode="edge")
+    gx = (
+        (p[:-2, 2:] - p[:-2, :-2])
+        + 2.0 * (p[1:-1, 2:] - p[1:-1, :-2])
+        + (p[2:, 2:] - p[2:, :-2])
+    )
+    gy = (
+        (p[2:, :-2] - p[:-2, :-2])
+        + 2.0 * (p[2:, 1:-1] - p[:-2, 1:-1])
+        + (p[2:, 2:] - p[:-2, 2:])
+    )
+    return np.hypot(gx, gy)
 
 
 def _integral(a: np.ndarray) -> np.ndarray:
@@ -148,14 +178,21 @@ def check_frame(
 ) -> dict:
     """Compare `frame_gray` against `ref_gray` and classify the camera state.
 
+    Both frames are converted to edge maps (Sobel gradient magnitude) before
+    matching, so a change in lighting does not move the template score.
+
     Returns {"state": "ok"|"moved"|"unmatched", "drift_px": float|None,
              "landmark": str|None, "landmarks": {...}}.
     Drift is the Euclidean pixel offset of the worst-matched landmark, in
     guard-frame (1920x1080) pixels.
     """
+    ref_edges = edge_map(ref_gray)
+    frame_edges = edge_map(frame_gray)
     per = {}
     for name, (cx, cy) in landmarks_for(width, height).items():
-        per[name] = _match_one(ref_gray, frame_gray, cx, cy, template_half, search_radius)
+        per[name] = _match_one(
+            ref_edges, frame_edges, cx, cy, template_half, search_radius
+        )
 
     matched = [m for m in per.values() if m["matched"]]
     unmatched = [name for name, m in per.items() if not m["matched"]]
@@ -204,6 +241,6 @@ def write_evidence(
     canvas.paste(ref_img.convert("RGB"), (0, band))
     canvas.paste(cur_img.convert("RGB"), (w, band))
     draw = ImageDraw.Draw(canvas)
-    draw.text((10, 10), "reference (camera where it should be)", fill=(226, 232, 240))
+    draw.text((10, 10), "baseline (camera where it should be)", fill=(226, 232, 240))
     draw.text((w + 10, 10), f"current check {note}".strip(), fill=(226, 232, 240))
     return save_jpeg(canvas, path, quality=80)

@@ -44,14 +44,20 @@ on ryzen and writes to `/datasets/highway-traffic`:
   (rows 940–1480 → 3840×540), 5 fps, H.264 CRF 32, 10-minute segments, with a
   per-frame `.jsonl` sidecar and a `.json` manifest completion marker.
 - **Camera-position guard** (replaces the old scheduled stills): an in-process check on
-  the full frame every `CAPTURE_GUARD_INTERVAL_SECONDS` (default 3600). The first good
-  frame is saved as `guard/reference.jpg`; each check template-matches two locked
-  landmarks (R2, L1, below the road band) against it and computes the drift in
-  1920×1080 guard-frame pixels. Drift over `CAPTURE_GUARD_TOLERANCE_PX` (default 8) sets
-  `moved`, writes one evidence still to `guard/trips/`, and POSTs to ntfy
-  (`CAPTURE_NTFY_URL`, topic `CAPTURE_NTFY_TOPIC`, default `nick-traffic-capture-9831`)
-  on transition. `guard/latest.jpg` is a rolling full frame (overwritten each check) served
-  at `/latest.jpg`. Normal operation archives no stills.
+  the full frame every `CAPTURE_GUARD_INTERVAL_SECONDS` (default 3600). Baselines are kept
+  per local hour of day (`CAPTURE_DISPLAY_TZ`, default `America/New_York`) under
+  `guard/baselines/HH.jpg`, so each check matches the scene at a similar time of day.
+  Matching runs on Sobel edge maps (lighting-invariant), template-matching two locked
+  landmarks (R2, L1, below the road band) and computing drift in 1920×1080 guard-frame
+  pixels. If the current hour has no baseline yet, the first good frame seeds it; a
+  baseline is refreshed from the current frame only on an `ok` check with drift ≤ 2 px,
+  so a slow camera walk cannot be absorbed. No baselines at all (fresh volume or after
+  deleting `guard/baselines/`) bootstraps from the next frame at the current hour. Drift
+  over `CAPTURE_GUARD_TOLERANCE_PX` (default 8) sets `moved`, writes one evidence still
+  to `guard/trips/`, and POSTs to ntfy (`CAPTURE_NTFY_URL`, topic `CAPTURE_NTFY_TOPIC`,
+  default `nick-traffic-capture-9831`) on transition. `guard/latest.jpg` is a rolling
+  full frame (overwritten each check) served at `/latest.jpg`. Normal operation archives
+  no stills.
 - **HTTP**: `/healthz` (200/503; includes a `guard` object, never 503 for a moved camera),
   `/status` (house-styled status page, meta-refresh 10 s).
 
