@@ -33,7 +33,7 @@ class Config:
     segment_seconds: int = 600
     min_free_gb: float = 100.0
     fps: int = 5
-    crf: int = 26
+    crf: int = 32
     still_interval_seconds: float = 5.0
     still_width: int = 1920
     still_height: int = 1080
@@ -57,7 +57,7 @@ class Config:
             segment_seconds=_env_int("CAPTURE_SEGMENT_SECONDS", 600),
             min_free_gb=_env_float("CAPTURE_MIN_FREE_GB", 100.0),
             fps=_env_int("CAPTURE_FPS", 5),
-            crf=_env_int("CAPTURE_CRF", 26),
+            crf=_env_int("CAPTURE_CRF", 32),
             still_interval_seconds=_env_float("CAPTURE_STILL_INTERVAL_SECONDS", 5.0),
             still_width=_env_int("CAPTURE_STILL_WIDTH", 1920),
             still_height=_env_int("CAPTURE_STILL_HEIGHT", 1080),
