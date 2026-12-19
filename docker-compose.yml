@@ -33,8 +33,9 @@ services:
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
       - "com.centurylinklabs.watchtower.scope=nick"
-      - "homepage.group=Services"
+      - "homepage.group=Data & Markets"
       - "homepage.name=traffic-capture"
+      - "homepage.icon=mdi-traffic-light"
       - "homepage.href=http://ryzen:8860/status"
       - "homepage.widget.type=customapi"
       - "homepage.widget.url=http://localhost:8860/healthz"
