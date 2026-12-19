@@ -335,7 +335,7 @@ def _guard_jpeg(shift_x: int = 0, shift_y: int = 0) -> bytes:
     rng = np.random.default_rng(7)
     arr = rng.integers(0, 256, size=(1080, 1920), dtype=np.uint8)
     # A structured blob at each landmark so a shifted copy still matches.
-    for cx, cy in ((1200, 960), (580, 960)):
+    for cx, cy in ((1640, 860), (390, 860)):
         arr[cy - 40 : cy + 40, cx - 40 : cx + 40] = 200
     if shift_x or shift_y:
         arr = np.roll(np.roll(arr, shift_y, axis=0), shift_x, axis=1)
@@ -405,6 +405,24 @@ def test_guard_is_tolerant_to_lighting_change():
     res = check_frame(ref, dark, 1920, 1080, tolerance_px=8)
     assert res["state"] == "ok"
     assert res["drift_px"] == 0.0
+
+
+def test_guard_ambiguous_ridge_does_not_report_moved():
+    """A patch with a 1-D ridge (aperture problem) must not be trusted for drift."""
+    import numpy as np
+
+    from traffic_capture.guard import check_frame
+
+    # Horizontal stripes: sharp vertically, no variation horizontally, so the
+    # horizontal offset of any match is unconstrained (a broad correlation
+    # ridge). A horizontal shift must not be reported as camera movement.
+    rows = np.arange(1080).astype(np.float64)
+    col = 128.0 + 120.0 * np.sin(rows / 7.0)
+    ref = np.tile(col, (1920, 1)).T.copy()
+    shifted = np.roll(ref, 30, axis=1)
+    res = check_frame(ref, shifted, 1920, 1080, tolerance_px=8)
+    assert res["state"] == "unmatched"
+    assert res["drift_px"] is None
 
 
 def test_select_baseline_hour_picks_nearest_on_clock():
