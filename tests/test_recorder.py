@@ -105,8 +105,7 @@ def test_records_segments_and_status(tmp_path):
         assert cur is not None
         assert "elapsed_s" in cur and "fill_pct" in cur
         assert 0.0 <= cur["fill_pct"] <= 100.0
-        assert "% full" in html
-        assert "started " in html
+        assert "Current segment" not in html
         assert "Retention progress" in html
         assert "of 90 days" in html
         assert "Disk space" in html and "GB free" in html

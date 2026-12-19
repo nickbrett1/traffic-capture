@@ -262,22 +262,6 @@ def render_status_page(snap: dict) -> str:
         rec_text += f" — {snap['stopped_reason']}"
     pill_cls = "ok" if recording else "bad"
 
-    cur = snap["current_segment"]
-    if cur:
-        seg_total = float(snap["segment_seconds"])
-        elapsed = float(cur.get("elapsed_s", 0.0))
-        fill = cur.get("fill_pct")
-        if fill is None:
-            fill = min(100.0, elapsed / max(1.0, seg_total) * 100.0)
-        started = _fmt_local_iso(cur.get("start"), tz_name, now_local)
-        cur_text = (
-            f"started {started} — {cur['frames']} frames — "
-            f"{_fmt_duration(elapsed)} / {_fmt_duration(seg_total)} "
-            f"({fill:.0f}% full)"
-        )
-    else:
-        cur_text = "none"
-
     disk_text = _disk_cell(snap, extrap_gb_day)
 
     last_gap = snap.get("last_gap")
@@ -329,7 +313,6 @@ def render_status_page(snap: dict) -> str:
 
     rows = [
         ("Recording", f'<span class="pill {pill_cls}">{_esc(rec_text)}</span>'),
-        ("Current segment", _esc(cur_text)),
         (
             "Bytes written today",
             _esc(f"{_fmt_bytes(bytes_today)} — ~{extrap_gb_day:.2f} GB/day extrapolated"),
