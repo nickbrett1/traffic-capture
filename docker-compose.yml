@@ -40,3 +40,15 @@ services:
       - "homepage.widget.url=http://localhost:8860/healthz"
       - "homepage.widget.mappings[0].field=status"
       - "homepage.widget.mappings[0].label=Status"
+
+# LOCAL EDIT (traffic-capture recorder): ryzen's Docker daemon had no free
+# default address-pool slot left for a new bridge network on 2026-12-19
+# ("all predefined address pools have been fully subnetted"), so pin a small
+# subnet for this project's bridge instead of relying on the default pool.
+networks:
+  default:
+    name: traffic-capture_default
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.32.0.0/24
