@@ -64,7 +64,11 @@ on ryzen and writes to `/datasets/highway-traffic`:
   deleted until it recovers (never today's folder); pruning POSTs to the same ntfy
   topic. Below `CAPTURE_MIN_FREE_GB` (default 150) recording stops (`disk_low`) and a
   high-priority ntfy alert fires once on the transition; a low-priority ntfy fires on
-  resume. Set `CAPTURE_PRUNE_FREE_GB=0` to disable free-space pruning.
+  resume. Set `CAPTURE_PRUNE_FREE_GB=0` to disable free-space pruning. Once the
+  retained data spans the full `CAPTURE_RETENTION_DAYS` window (oldest kept day is
+  `retention_days - 1` days before today), a one-time default-priority ntfy fires
+  (`traffic-capture: N days of data retained`); `.retention_full_Nd` in the output
+  dir records it so it is not repeated.
 - **HTTP**: `/healthz` (200/503; includes a `guard` object, never 503 for a moved camera),
   `/status` (house-styled status page, meta-refresh 10 s).
 

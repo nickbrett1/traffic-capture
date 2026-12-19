@@ -578,7 +578,7 @@ def test_prune_age_and_free_space_with_alert(tmp_path):
         rec = Recorder(
             Config(
                 output_dir=str(out),
-                retention_days=2,
+                retention_days=3,
                 prune_free_gb=0,
                 min_free_gb=0.001,
                 guard_enabled=False,
@@ -616,6 +616,74 @@ def test_prune_age_and_free_space_with_alert(tmp_path):
         assert len(alerts) == 1
         assert "pruned old segments" in (alerts[0]["title"] or "")
         assert "2 oldest days" in alerts[0]["body"] or "2 oldest day" in alerts[0]["body"]
+    finally:
+        ntfy.shutdown()
+        ntfy.server_close()
+
+
+def test_retention_full_alert_fires_once(tmp_path):
+    """One ntfy when retained data spans the full 90-day-style window."""
+    from datetime import UTC, datetime, timedelta
+
+    from traffic_capture.recorder import Recorder
+
+    alerts: list[dict] = []
+
+    class NtfyHandler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(n).decode("utf-8") if n else ""
+            alerts.append(
+                {
+                    "title": self.headers.get("Title"),
+                    "priority": self.headers.get("Priority"),
+                    "body": body,
+                }
+            )
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    ntfy = ThreadingHTTPServer(("127.0.0.1", 0), NtfyHandler)
+    ntfy.daemon_threads = True
+    threading.Thread(target=ntfy.serve_forever, daemon=True).start()
+    ntfy_port = ntfy.server_address[1]
+    today = datetime.now(UTC).date()
+    try:
+        out = tmp_path / "full"
+        rec = Recorder(
+            Config(
+                output_dir=str(out),
+                retention_days=3,
+                prune_free_gb=0,
+                min_free_gb=0.001,
+                guard_enabled=False,
+                ntfy_url=f"http://127.0.0.1:{ntfy_port}",
+                ntfy_topic="test-topic",
+            )
+        )
+        # Only two days present: not yet a full window, no alert.
+        _mk_day(out, today - timedelta(days=1))
+        _mk_day(out, today)
+        rec._prune_once(time.time())
+        assert alerts == []
+
+        # Add the oldest day of the window: full span reached, alert once.
+        _mk_day(out, today - timedelta(days=2))
+        rec._prune_once(time.time())
+        assert len(alerts) == 1
+        assert alerts[0]["title"] == "traffic-capture: 3 days of data retained"
+        assert alerts[0]["priority"] == "default"
+        assert str(today - timedelta(days=2)) in alerts[0]["body"]
+        assert list(out.glob(".retention_full_3d"))
+
+        # Subsequent sweeps do not repeat the alert.
+        rec._prune_once(time.time())
+        assert len(alerts) == 1
     finally:
         ntfy.shutdown()
         ntfy.server_close()

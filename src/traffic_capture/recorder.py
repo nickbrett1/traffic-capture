@@ -408,6 +408,37 @@ class Recorder:
                 freed_bytes / (1024**2),
                 "n/a" if self.disk_free_gb is None else f"{self.disk_free_gb:.1f}",
             )
+        self._maybe_alert_retention_full(today)
+
+    def _maybe_alert_retention_full(self, today: date) -> None:
+        """One-time ntfy when retained data spans the full retention window."""
+        c = self.config
+        if c.retention_days <= 0:
+            return
+        out_dir = Path(c.output_dir)
+        marker = out_dir / f".retention_full_{c.retention_days}d"
+        if marker.exists():
+            return
+        days = [d for d, _ in self._segment_day_dirs()]
+        if not days or days[-1] < today - timedelta(days=1):
+            return
+        oldest = days[0]
+        span = (today - oldest).days + 1
+        if span < c.retention_days:
+            return
+        title = f"traffic-capture: {c.retention_days} days of data retained"
+        body = (
+            f"Retained segment data now spans the full {c.retention_days}-day "
+            f"window: oldest day {oldest}, {len(days)} day folders present "
+            f"(span {span} days). "
+            f"Free space: {'unknown' if self.disk_free_gb is None else f'{self.disk_free_gb:.1f} GB'}. "
+            f"Status: http://ryzen:8860/status"
+        )
+        if self._ntfy(title, "default", body):
+            try:
+                marker.write_text(f"{oldest}\n", encoding="utf-8")
+            except OSError as exc:
+                log.warning("failed to write retention marker %s: %s", marker, exc)
 
     def _prune_run(self, wall: float) -> None:
         try:
