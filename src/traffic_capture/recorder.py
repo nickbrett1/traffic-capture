@@ -144,6 +144,8 @@ class Recorder:
         self.bytes_today = 0
         self.segments_today = 0
         self.disk_free_gb: float | None = None
+        self.disk_used_gb: float | None = None
+        self.disk_total_gb: float | None = None
         self.retention: dict | None = None
         self.latest_frame_path: str | None = None
         self.latest_stream_path: str | None = None
@@ -296,11 +298,15 @@ class Recorder:
         try:
             usage = shutil.disk_usage(self.config.output_dir)
             free_gb = usage.free / (1024**3)
+            used_gb = usage.used / (1024**3)
+            total_gb = usage.total / (1024**3)
         except OSError as exc:
             log.warning("disk_usage failed: %s", exc)
             return None
         with self.lock:
             self.disk_free_gb = free_gb
+            self.disk_used_gb = used_gb
+            self.disk_total_gb = total_gb
         return free_gb
 
     # ---- retention / pruning -------------------------------------------
@@ -1154,6 +1160,8 @@ class Recorder:
                 ),
                 "stopped_reason": self.stopped_reason,
                 "disk_free_gb": self.disk_free_gb,
+                "disk_used_gb": self.disk_used_gb,
+                "disk_total_gb": self.disk_total_gb,
                 "min_free_gb": self.config.min_free_gb,
                 "prune_free_gb": self.config.prune_free_gb,
                 "retention_days": self.config.retention_days,

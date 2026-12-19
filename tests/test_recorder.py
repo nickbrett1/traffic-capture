@@ -109,6 +109,9 @@ def test_records_segments_and_status(tmp_path):
         assert "started " in html
         assert "Retention progress" in html
         assert "of 90 days" in html
+        assert "Disk space" in html and "GB used of" in html
+        assert "prune below" not in html and "stop below" not in html
+        assert "keep 90 days" not in html
         assert "Segments written today" not in html
         assert "tap an image to expand" in html
         assert "Latest guard frame" in html and "— taken " in html

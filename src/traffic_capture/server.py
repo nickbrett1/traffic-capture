@@ -235,12 +235,14 @@ def render_status_page(snap: dict) -> str:
         cur_text = "none"
 
     free = snap["disk_free_gb"]
-    free_text = "unknown" if free is None else f"{free:.1f} GB"
-    disk_guard = f"stop below {snap['min_free_gb']:.0f} GB"
-    if snap.get("prune_free_gb"):
-        disk_guard = f"prune below {snap['prune_free_gb']:.0f} GB, " + disk_guard
-    if snap.get("retention_days"):
-        disk_guard += f", keep {snap['retention_days']} days"
+    used = snap.get("disk_used_gb")
+    total = snap.get("disk_total_gb")
+    if free is None:
+        disk_text = "unknown"
+    elif used is not None and total is not None:
+        disk_text = f"{free:.1f} GB free — {used:.1f} GB used of {total:.1f} GB"
+    else:
+        disk_text = f"{free:.1f} GB free"
 
     last_gap = snap.get("last_gap")
     if last_gap:
@@ -299,7 +301,7 @@ def render_status_page(snap: dict) -> str:
             _esc(f"{_fmt_bytes(bytes_today)} — ~{extrap_gb_day:.2f} GB/day extrapolated"),
         ),
         ("Retention progress", _retention_cell(snap)),
-        ("Disk free", _esc(f"{free_text} ({disk_guard})")),
+        ("Disk space", _esc(disk_text)),
         ("Gaps today", _esc(snap["gaps_today"])),
         ("Last gap", _esc(gap_text)),
         (
