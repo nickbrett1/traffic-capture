@@ -4,7 +4,9 @@
 # LOCAL EDITS (traffic-capture recorder; a regeneration would drop these):
 #   - com.centurylinklabs.watchtower.scope=nick (the 60 s poller, not the 03:00 one)
 #   - homepage.href -> http://ryzen:8860/status (opens the status page)
-#   - CAPTURE_* env defaults, plus CAPTURE_MIN_FREE_GB (disk guard, 100 GB)
+#   - CAPTURE_* env defaults, plus disk policy: CAPTURE_MIN_FREE_GB (stop, 150 GB),
+#     CAPTURE_PRUNE_FREE_GB (prune oldest days down to 300 GB free),
+#     CAPTURE_RETENTION_DAYS (keep 90 days)
 #   - CAPTURE_GUARD_* / CAPTURE_NTFY_* defaults (guard replaces scheduled stills, 2026-12-19)
 #   - port/bind/mount verified: bare 8860:8860 (0.0.0.0), /srv/datasets:/datasets RW
 #
@@ -30,7 +32,9 @@ services:
       CAPTURE_SOURCE_URL: ${CAPTURE_SOURCE_URL:-http://tiny:8080}
       CAPTURE_OUTPUT_DIR: ${CAPTURE_OUTPUT_DIR:-/datasets/highway-traffic}
       CAPTURE_SEGMENT_SECONDS: ${CAPTURE_SEGMENT_SECONDS:-600}
-      CAPTURE_MIN_FREE_GB: ${CAPTURE_MIN_FREE_GB:-100}
+      CAPTURE_MIN_FREE_GB: ${CAPTURE_MIN_FREE_GB:-150}
+      CAPTURE_PRUNE_FREE_GB: ${CAPTURE_PRUNE_FREE_GB:-300}
+      CAPTURE_RETENTION_DAYS: ${CAPTURE_RETENTION_DAYS:-90}
       # 2026-12-19: camera-position guard replaces the scheduled stills.
       CAPTURE_GUARD_ENABLED: ${CAPTURE_GUARD_ENABLED:-true}
       CAPTURE_GUARD_INTERVAL_SECONDS: ${CAPTURE_GUARD_INTERVAL_SECONDS:-3600}

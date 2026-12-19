@@ -213,6 +213,7 @@ def test_disk_guard_stops_recording(tmp_path):
         stall_timeout_seconds=1.0,
         disk_check_interval_seconds=0.1,
         ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
+        ntfy_url="http://127.0.0.1:1",  # never a real alert from tests
     )
     rec = Recorder(config)
     rec.start()
@@ -530,5 +531,138 @@ def test_guard_trip_alerts_once_and_healthz_stays_200(tmp_path):
         frames.running = False
         server.shutdown()
         server.server_close()
+        ntfy.shutdown()
+        ntfy.server_close()
+
+
+def _mk_day(out: Path, day, nbytes: int = 200) -> Path:
+    d = out / "segments" / f"{day:%Y}" / f"{day:%m}" / f"{day:%d}"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "seg.mp4").write_bytes(b"x" * nbytes)
+    return d
+
+
+def test_prune_age_and_free_space_with_alert(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    alerts: list[dict] = []
+
+    class NtfyHandler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(n).decode("utf-8") if n else ""
+            alerts.append(
+                {
+                    "title": self.headers.get("Title"),
+                    "priority": self.headers.get("Priority"),
+                    "body": body,
+                }
+            )
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    ntfy = ThreadingHTTPServer(("127.0.0.1", 0), NtfyHandler)
+    ntfy.daemon_threads = True
+    threading.Thread(target=ntfy.serve_forever, daemon=True).start()
+    ntfy_port = ntfy.server_address[1]
+    ntfy_url = f"http://127.0.0.1:{ntfy_port}"
+    today = datetime.now(UTC).date()
+    try:
+        # Age rule: days older than retention_days are removed, newer stay.
+        out = tmp_path / "age"
+        rec = Recorder(
+            Config(
+                output_dir=str(out),
+                retention_days=2,
+                prune_free_gb=0,
+                min_free_gb=0.001,
+                guard_enabled=False,
+                ntfy_url=ntfy_url,
+                ntfy_topic="test-topic",
+            )
+        )
+        old = _mk_day(out, today - timedelta(days=5))
+        keep = _mk_day(out, today - timedelta(days=1))
+        todays = _mk_day(out, today)
+        rec._prune_once(time.time())
+        assert not old.exists()
+        assert keep.exists() and todays.exists()
+        assert alerts == []  # age pruning alone does not alert
+
+        # Free-space rule: below the prune target, oldest days go and we alert.
+        out2 = tmp_path / "space"
+        rec2 = Recorder(
+            Config(
+                output_dir=str(out2),
+                retention_days=0,
+                prune_free_gb=1e12,  # effectively always below the target
+                min_free_gb=0.001,
+                guard_enabled=False,
+                ntfy_url=ntfy_url,
+                ntfy_topic="test-topic",
+            )
+        )
+        day_old = _mk_day(out2, today - timedelta(days=3))
+        day_mid = _mk_day(out2, today - timedelta(days=1))
+        day_now = _mk_day(out2, today)
+        rec2._prune_once(time.time())
+        assert not day_old.exists() and not day_mid.exists()
+        assert day_now.exists()  # today is never pruned
+        assert len(alerts) == 1
+        assert "pruned old segments" in (alerts[0]["title"] or "")
+        assert "2 oldest days" in alerts[0]["body"] or "2 oldest day" in alerts[0]["body"]
+    finally:
+        ntfy.shutdown()
+        ntfy.server_close()
+
+
+def test_disk_low_stop_alerts_once(tmp_path):
+    from traffic_capture.recorder import Recorder
+
+    alerts: list[dict] = []
+
+    class NtfyHandler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length", "0"))
+            alerts.append(
+                {
+                    "title": self.headers.get("Title"),
+                    "priority": self.headers.get("Priority"),
+                    "body": self.rfile.read(n).decode("utf-8") if n else "",
+                }
+            )
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    ntfy = ThreadingHTTPServer(("127.0.0.1", 0), NtfyHandler)
+    ntfy.daemon_threads = True
+    threading.Thread(target=ntfy.serve_forever, daemon=True).start()
+    try:
+        rec = Recorder(
+            Config(
+                output_dir=str(tmp_path / "out"),
+                min_free_gb=150.0,
+                guard_enabled=False,
+                ntfy_url=f"http://127.0.0.1:{ntfy.server_address[1]}",
+                ntfy_topic="test-topic",
+            )
+        )
+        rec._stop_for_disk_low(80.0)
+        rec._stop_for_disk_low(70.0)  # already stopped: no second alert
+        assert rec.stopped_reason == "disk_low"
+        assert len(alerts) == 1
+        assert alerts[0]["title"] == "traffic-capture: disk low - recording stopped"
+        assert alerts[0]["priority"] == "high"
+    finally:
         ntfy.shutdown()
         ntfy.server_close()

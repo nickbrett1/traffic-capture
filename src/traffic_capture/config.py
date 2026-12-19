@@ -38,7 +38,13 @@ class Config:
     source_url: str = "http://tiny:8080"
     output_dir: str = "/datasets/highway-traffic"
     segment_seconds: int = 600
-    min_free_gb: float = 100.0
+    # Recording stops below min_free_gb; old days are pruned down to
+    # prune_free_gb; retention_days drops day folders older than N days
+    # (0 disables age-based retention, 0 prune_free_gb disables free-space pruning).
+    min_free_gb: float = 150.0
+    prune_free_gb: float = 300.0
+    retention_days: int = 90
+    prune_interval_seconds: float = 3600.0
     fps: int = 5
     crf: int = 32
     # Full-frame guard frame size (1920x1080 downscale of the 4K frame). Used
@@ -75,7 +81,10 @@ class Config:
             source_url=os.environ.get("CAPTURE_SOURCE_URL") or "http://tiny:8080",
             output_dir=os.environ.get("CAPTURE_OUTPUT_DIR") or "/datasets/highway-traffic",
             segment_seconds=_env_int("CAPTURE_SEGMENT_SECONDS", 600),
-            min_free_gb=_env_float("CAPTURE_MIN_FREE_GB", 100.0),
+            min_free_gb=_env_float("CAPTURE_MIN_FREE_GB", 150.0),
+            prune_free_gb=_env_float("CAPTURE_PRUNE_FREE_GB", 300.0),
+            retention_days=_env_int("CAPTURE_RETENTION_DAYS", 90),
+            prune_interval_seconds=_env_float("CAPTURE_PRUNE_INTERVAL_SECONDS", 3600.0),
             fps=_env_int("CAPTURE_FPS", 5),
             crf=_env_int("CAPTURE_CRF", 32),
             guard_frame_width=_env_int("CAPTURE_GUARD_FRAME_WIDTH", 1920),

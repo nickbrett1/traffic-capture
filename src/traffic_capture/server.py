@@ -210,6 +210,10 @@ def render_status_page(snap: dict) -> str:
     free = snap["disk_free_gb"]
     free_text = "unknown" if free is None else f"{free:.1f} GB"
     disk_guard = f"stop below {snap['min_free_gb']:.0f} GB"
+    if snap.get("prune_free_gb"):
+        disk_guard = f"prune below {snap['prune_free_gb']:.0f} GB, " + disk_guard
+    if snap.get("retention_days"):
+        disk_guard += f", keep {snap['retention_days']} days"
 
     last_gap = snap.get("last_gap")
     if last_gap:

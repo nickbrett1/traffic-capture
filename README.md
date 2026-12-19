@@ -58,6 +58,13 @@ on ryzen and writes to `/datasets/highway-traffic`:
   default `nick-traffic-capture-9831`) on transition. `guard/latest.jpg` is a rolling
   full frame (overwritten each check) served at `/latest.jpg`. Normal operation archives
   no stills.
+- **Disk policy**: day folders under `segments/YYYY/MM/DD` older than
+  `CAPTURE_RETENTION_DAYS` (default 90) are pruned on an hourly sweep (0 disables).
+  If free space drops below `CAPTURE_PRUNE_FREE_GB` (default 300) the oldest days are
+  deleted until it recovers (never today's folder); pruning POSTs to the same ntfy
+  topic. Below `CAPTURE_MIN_FREE_GB` (default 150) recording stops (`disk_low`) and a
+  high-priority ntfy alert fires once on the transition; a low-priority ntfy fires on
+  resume. Set `CAPTURE_PRUNE_FREE_GB=0` to disable free-space pruning.
 - **HTTP**: `/healthz` (200/503; includes a `guard` object, never 503 for a moved camera),
   `/status` (house-styled status page, meta-refresh 10 s).
 

@@ -26,7 +26,7 @@ import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -169,6 +169,9 @@ class Recorder:
         self._stream_busy = False
         self._stream_next_wall = 0.0
         self._stream_executor: ThreadPoolExecutor | None = None
+        self._prune_busy = False
+        self._prune_next_wall = 0.0
+        self._prune_executor: ThreadPoolExecutor | None = None
 
         self._last_slot: int = -1
 
@@ -196,6 +199,9 @@ class Recorder:
         self._stream_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="stream-snapshot"
         )
+        self._prune_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="prune"
+        )
         self.thread.start()
 
     def stop(self) -> None:
@@ -205,6 +211,8 @@ class Recorder:
             self._guard_executor.shutdown(wait=False, cancel_futures=True)
         if self._stream_executor is not None:
             self._stream_executor.shutdown(wait=False, cancel_futures=True)
+        if self._prune_executor is not None:
+            self._prune_executor.shutdown(wait=False, cancel_futures=True)
 
     def _seed_from_disk(self) -> None:
         """Seed today's counters and locate the rolling frames."""
@@ -294,13 +302,144 @@ class Recorder:
             self.disk_free_gb = free_gb
         return free_gb
 
+    # ---- retention / pruning -------------------------------------------
+
+    def _segment_day_dirs(self) -> list[tuple[date, Path]]:
+        """All day folders under segments/YYYY/MM/DD, oldest first."""
+        out: list[tuple[date, Path]] = []
+        if not self.segments_dir.is_dir():
+            return out
+        for year_dir in self.segments_dir.iterdir():
+            if not (year_dir.is_dir() and year_dir.name.isdigit()):
+                continue
+            for month_dir in year_dir.iterdir():
+                if not (month_dir.is_dir() and month_dir.name.isdigit()):
+                    continue
+                for day_dir in month_dir.iterdir():
+                    if not (day_dir.is_dir() and day_dir.name.isdigit()):
+                        continue
+                    try:
+                        d = date(int(year_dir.name), int(month_dir.name), int(day_dir.name))
+                    except ValueError:
+                        continue
+                    out.append((d, day_dir))
+        out.sort(key=lambda t: t[0])
+        return out
+
+    def _delete_day_dir(self, day_dir: Path) -> int:
+        """Remove one day folder; returns bytes freed. Skips today or later."""
+        today = utc_from_epoch(time.time()).date()
+        days = self._segment_day_dirs()
+        for d, p in days:
+            if p == day_dir and d >= today:
+                return 0
+        freed = 0
+        for p in day_dir.rglob("*"):
+            if p.is_file():
+                try:
+                    freed += p.stat().st_size
+                except OSError:
+                    pass
+        try:
+            shutil.rmtree(day_dir)
+        except OSError as exc:
+            log.warning("prune failed for %s: %s", day_dir, exc)
+            return 0
+        # Clean up empty month/year parents, best effort.
+        parent = day_dir.parent
+        for _ in range(2):
+            try:
+                if parent.is_dir() and not any(parent.iterdir()):
+                    parent.rmdir()
+                else:
+                    break
+            except OSError:
+                break
+            parent = parent.parent
+        log.info("pruned segment day: %s (%.1f MB)", day_dir, freed / (1024**2))
+        return freed
+
+    def _prune_once(self, wall: float) -> None:
+        """Age prune (retention_days) then free-space prune (prune_free_gb)."""
+        c = self.config
+        today = utc_from_epoch(wall).date()
+        deleted_days = 0
+        freed_bytes = 0
+
+        # 1) Age-based: drop day folders older than retention_days.
+        if c.retention_days > 0:
+            cutoff = today - timedelta(days=c.retention_days)
+            for d, path in self._segment_day_dirs():
+                if d < cutoff:
+                    freed_bytes += self._delete_day_dir(path)
+                    deleted_days += 1
+
+        # 2) Free-space floor: prune oldest days until free >= prune_free_gb.
+        free = self._update_disk_free()
+        pruned_for_space = 0
+        start_free = free
+        if c.prune_free_gb > 0 and free is not None and free < c.prune_free_gb:
+            for d, path in self._segment_day_dirs():
+                if d >= today:
+                    break
+                freed_bytes += self._delete_day_dir(path)
+                deleted_days += 1
+                pruned_for_space += 1
+                free = self._update_disk_free()
+                if free is not None and free >= c.prune_free_gb:
+                    break
+        self._update_disk_free()
+        if pruned_for_space:
+            after = self.disk_free_gb
+            self._ntfy(
+                "traffic-capture: pruned old segments (low disk)",
+                "default",
+                f"Free space was {start_free:.1f} GB (below prune target "
+                f"{c.prune_free_gb:g} GB); deleted {pruned_for_space} oldest day"
+                f"{'s' if pruned_for_space != 1 else ''}, freed "
+                f"{freed_bytes / (1024**3):.1f} GB, now "
+                f"{'unknown' if after is None else f'{after:.1f} GB'} free. "
+                f"Retention {c.retention_days} days. Status: http://ryzen:8860/status",
+            )
+        if deleted_days:
+            log.info(
+                "prune: deleted %d day(s), freed %.1f MB, free now %s GB",
+                deleted_days,
+                freed_bytes / (1024**2),
+                "n/a" if self.disk_free_gb is None else f"{self.disk_free_gb:.1f}",
+            )
+
+    def _prune_run(self, wall: float) -> None:
+        try:
+            self._prune_once(wall)
+        except Exception as exc:  # noqa: BLE001 - pruning must never break recording
+            log.warning("prune sweep failed: %s", exc)
+        finally:
+            with self.lock:
+                self._prune_busy = False
+
+    def _maybe_schedule_prune(self, wall: float) -> None:
+        ex = self._prune_executor
+        if ex is None:
+            return
+        with self.lock:
+            if self._prune_busy or wall < self._prune_next_wall:
+                return
+            self._prune_busy = True
+            self._prune_next_wall = wall + self.config.prune_interval_seconds
+        try:
+            ex.submit(self._prune_run, wall)
+        except RuntimeError:
+            with self.lock:
+                self._prune_busy = False
+
     # ---- main loop -----------------------------------------------------
 
     def _run(self) -> None:
         while not self.stop_event.is_set():
             free = self._update_disk_free()
             if free is not None and free < self.config.min_free_gb:
-                self._enter_stopped("disk_low")
+                self._stop_for_disk_low(free)
                 if self.gap_open is None:
                     self._open_gap("disk_low")
                 self.stop_event.wait(self.config.disk_check_interval_seconds)
@@ -320,6 +459,22 @@ class Recorder:
         with self.lock:
             self.recording = False
             self.stopped_reason = reason
+
+    def _stop_for_disk_low(self, free: float | None) -> None:
+        """Stop recording for low disk and alert once on the transition."""
+        first = self.stopped_reason != "disk_low"
+        self._enter_stopped("disk_low")
+        if first:
+            c = self.config
+            free_txt = "unknown" if free is None else f"{free:.1f} GB"
+            self._ntfy(
+                "traffic-capture: disk low - recording stopped",
+                "high",
+                f"Free space {free_txt} is below CAPTURE_MIN_FREE_GB "
+                f"({c.min_free_gb:g} GB). Retention {c.retention_days} days, "
+                f"prune target {c.prune_free_gb:g} GB free. Recording is stopped "
+                "until space is freed. Status: http://ryzen:8860/status",
+            )
 
     def _stream_once(self) -> None:
         stream = MjpegStream(
@@ -374,10 +529,11 @@ class Recorder:
         with self.lock:
             self.last_frame_wall = wall
 
-        # The camera-position guard and the rolling road-band snapshot run off
-        # the frame-reading thread.
+        # The camera-position guard, the rolling road-band snapshot and the
+        # retention/pruning sweep run off the frame-reading thread.
         self._maybe_schedule_guard(frame.data, wall)
         self._maybe_schedule_stream_snapshot(frame.data, wall)
+        self._maybe_schedule_prune(wall)
 
         fps = self.config.fps
         slot = int(wall * fps)
@@ -413,15 +569,26 @@ class Recorder:
         seg.frames += 1
         seg.last_frame_wall = wall
         with self.lock:
+            was_disk_low = self.stopped_reason == "disk_low"
             self.recording = True
             self.stopped_reason = None
+        if was_disk_low:
+            free = self.disk_free_gb
+            free_txt = "unknown" if free is None else f"{free:.1f} GB"
+            log.info("disk free %s back above threshold, resuming", free_txt)
+            self._ntfy(
+                "traffic-capture: recording resumed",
+                "low",
+                f"Disk free is back above CAPTURE_MIN_FREE_GB "
+                f"({self.config.min_free_gb:g} GB; now {free_txt}). Recording resumed.",
+            )
 
     # ---- segment management -------------------------------------------
 
     def _open_segment(self, wall: float) -> bool:
         free = self._update_disk_free()
         if free is not None and free < self.config.min_free_gb:
-            self._enter_stopped("disk_low")
+            self._stop_for_disk_low(free)
             if self.gap_open is None:
                 self._open_gap("disk_low", wall)
             return False
@@ -916,6 +1083,8 @@ class Recorder:
                 "stopped_reason": self.stopped_reason,
                 "disk_free_gb": self.disk_free_gb,
                 "min_free_gb": self.config.min_free_gb,
+                "prune_free_gb": self.config.prune_free_gb,
+                "retention_days": self.config.retention_days,
                 "latest_frame_path": self.latest_frame_path,
                 "latest_stream_path": self.latest_stream_path,
                 "segment_seconds": self.config.segment_seconds,
