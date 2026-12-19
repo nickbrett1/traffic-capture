@@ -323,9 +323,9 @@ def _guard_jpeg(shift_x: int = 0, shift_y: int = 0) -> bytes:
     from PIL import Image
 
     rng = np.random.default_rng(7)
-    arr = rng.integers(0, 256, size=(540, 960), dtype=np.uint8)
+    arr = rng.integers(0, 256, size=(1080, 1920), dtype=np.uint8)
     # A structured blob at each landmark so a shifted copy still matches.
-    for cx, cy in ((860, 415), (310, 410)):
+    for cx, cy in ((1200, 960), (580, 960)):
         arr[cy - 40 : cy + 40, cx - 40 : cx + 40] = 200
     if shift_x or shift_y:
         arr = np.roll(np.roll(arr, shift_y, axis=0), shift_x, axis=1)
@@ -452,8 +452,8 @@ def test_guard_trip_alerts_once_and_healthz_stays_200(tmp_path):
         guard_enabled=True,
         guard_interval_seconds=0.2,
         guard_tolerance_px=8.0,
-        guard_frame_width=960,
-        guard_frame_height=540,
+        guard_frame_width=1920,
+        guard_frame_height=1080,
         guard_frame_quality=80,
         ntfy_url=f"http://127.0.0.1:{ntfy_port}",
         ntfy_topic="test-topic",

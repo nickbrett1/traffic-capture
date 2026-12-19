@@ -28,11 +28,12 @@ from PIL import Image, ImageDraw
 
 # Stage 0 locked landmarks in full-frame 3840x2160 coordinates. Both sit well
 # below the road band (which ends at row 1480 at 4K) so the 160x160 template
-# around them never overlaps moving traffic.
+# around them never overlaps moving traffic; the y sits at 960 (1080p) so the template
+# stays inside the frame when the camera shifts slightly.
 FULL_FRAME_SIZE = (3840, 2160)
 LANDMARKS_4K = {
-    "R2": (3440.0, 1660.0),
-    "L1": (1240.0, 1640.0),
+    "R2": (2400.0, 1920.0),
+    "L1": (1160.0, 1920.0),
 }
 
 # Matching geometry in guard-frame (1920x1080) pixels: a 160x160 template
