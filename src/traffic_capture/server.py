@@ -229,10 +229,17 @@ def render_status_page(snap: dict) -> str:
         gap_text = "none"
 
     still_ts = ""
+    guard_taken = ""
     if snap.get("latest_frame_path"):
-        still_ts = (
-            "rolling frame at "
-            f"{_fmt_local_mtime(snap['latest_frame_path'], tz_name, now_local)}"
+        guard_mtime = _fmt_local_mtime(snap["latest_frame_path"], tz_name, now_local)
+        still_ts = f"rolling frame at {guard_mtime}"
+        checked = (snap.get("guard") or {}).get("checked_at")
+        guard_taken = _fmt_local_iso(checked, tz_name, now_local) if checked else guard_mtime
+
+    stream_taken = ""
+    if snap.get("latest_stream_path"):
+        stream_taken = _fmt_local_mtime(
+            snap["latest_stream_path"], tz_name, now_local
         )
 
     guard = snap.get("guard") or {}
@@ -329,11 +336,11 @@ def render_status_page(snap: dict) -> str:
 </header>
 <main class="wrap">
 <p class="lede">Highway traffic recorder</p>
-<h2 class="section-title">Latest traffic stream</h2>
+<h2 class="section-title">Latest traffic stream <span class="quiet" style="text-transform:none;letter-spacing:0">— taken {_esc(stream_taken or "n/a")}</span></h2>
 <div class="card still">
 {stream_img}
 </div>
-<h2 class="section-title">Latest guard frame</h2>
+<h2 class="section-title">Latest guard frame <span class="quiet" style="text-transform:none;letter-spacing:0">— taken {_esc(guard_taken or "n/a")}</span></h2>
 <div class="card still">
 {guard_img}
 </div>
