@@ -63,7 +63,7 @@ mark{background:var(--mark-bg);color:var(--mark);border-radius:2px;padding:0 1px
 .still{padding:10px}
 .still button.zoom{display:block;position:relative;width:100%;padding:0;border:0;background:none;cursor:zoom-in;font:inherit;color:inherit;text-align:left;-webkit-tap-highlight-color:transparent}
 .still img{display:block;width:100%;height:auto;border-radius:var(--radius-sm);border:1px solid var(--line)}
-.still button.zoom::after{content:"\26F6 full screen";position:absolute;right:10px;bottom:10px;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;padding:2px 7px;border-radius:var(--radius-pill);background:rgba(11,18,32,.72);color:var(--ink);border:1px solid var(--line-strong);pointer-events:none}
+.still button.zoom::after{content:"\u26f6 full screen";position:absolute;right:10px;bottom:10px;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;padding:2px 7px;border-radius:var(--radius-pill);background:rgba(11,18,32,.72);color:var(--ink);border:1px solid var(--line-strong);pointer-events:none}
 .still .empty{padding:16px;color:var(--ink-muted)}
 .fs{position:fixed;inset:0;z-index:100;background:#000;display:flex;align-items:center;justify-content:center;cursor:zoom-out;padding:calc(8px + var(--safe-top)) calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(8px + var(--safe-left))}
 .fs[hidden]{display:none}
@@ -347,7 +347,7 @@ def render_status_page(snap: dict) -> str:
 </main>
 <div class="fs" id="fs" hidden>
 <img id="fs-img" alt="">
-<button class="close" type="button" aria-label="Close full screen">\2715</button>
+<button class="close" type="button" aria-label="Close full screen">\u2715</button>
 </div>
 <script>
 (function () {{
