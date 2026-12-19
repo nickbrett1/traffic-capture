@@ -110,8 +110,10 @@ def test_records_segments_and_status(tmp_path):
         assert "Retention progress" in html
         assert "of 90 days" in html
         assert "Disk space" in html and "GB used of" in html
+        assert "% used)" in html
         assert "prune below" not in html and "stop below" not in html
         assert "keep 90 days" not in html
+        assert "Last gap" not in html
         assert "Segments written today" not in html
         assert "tap an image to expand" in html
         assert "Latest guard frame" in html and "— taken " in html
@@ -726,6 +728,11 @@ def test_retention_progress_in_snapshot(tmp_path):
     html = render_status_page(snap)
     assert "3 of 90 days (3%)" in html
     assert 'class="bar' in html
+    oldest_fmt = (today - timedelta(days=2)).strftime("%a %d %b %Y")
+    assert f"oldest {oldest_fmt}" in html
+    # No gaps recorded yet: the Last gap row is hidden.
+    assert "Last gap" not in html
+    assert "% used)" in html
 
 
 def test_disk_low_stop_alerts_once(tmp_path):

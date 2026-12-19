@@ -196,7 +196,11 @@ def _retention_cell(snap: dict) -> str:
         text += " — target reached"
     oldest = ret.get("oldest_day")
     if oldest:
-        text += f" — oldest {oldest}"
+        try:
+            oldest_fmt = datetime.strptime(oldest, "%Y-%m-%d").strftime("%a %d %b %Y")
+        except ValueError:
+            oldest_fmt = oldest
+        text += f" — oldest {oldest_fmt}"
     if ret.get("bytes") is not None:
         text += f" — {_fmt_bytes(int(ret['bytes']))} retained"
     return f"{bar} {_esc(text)}"
@@ -240,7 +244,11 @@ def render_status_page(snap: dict) -> str:
     if free is None:
         disk_text = "unknown"
     elif used is not None and total is not None:
-        disk_text = f"{free:.1f} GB free — {used:.1f} GB used of {total:.1f} GB"
+        pct_used = used / total * 100.0 if total > 0 else 0.0
+        disk_text = (
+            f"{free:.1f} GB free — {used:.1f} GB used of {total:.1f} GB "
+            f"({pct_used:.0f}% used)"
+        )
     else:
         disk_text = f"{free:.1f} GB free"
 
@@ -303,7 +311,10 @@ def render_status_page(snap: dict) -> str:
         ("Retention progress", _retention_cell(snap)),
         ("Disk space", _esc(disk_text)),
         ("Gaps today", _esc(snap["gaps_today"])),
-        ("Last gap", _esc(gap_text)),
+    ]
+    if last_gap:
+        rows.append(("Last gap", _esc(gap_text)))
+    rows += [
         (
             "Camera position guard",
             f'<span class="pill {g_cls}">{_esc(g_state)}</span> '
