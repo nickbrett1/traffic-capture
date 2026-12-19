@@ -424,11 +424,14 @@ class Recorder:
         dirs = self._segment_day_dirs()
         days = [d for d, _ in dirs]
         total_bytes = 0
+        segment_count = 0
         for _d, day_dir in dirs:
             try:
                 for f in day_dir.iterdir():
                     if f.is_file():
                         total_bytes += f.stat().st_size
+                        if f.suffix == ".mp4":
+                            segment_count += 1
             except OSError:
                 pass
         # Whole dataset footprint: segments plus guard/stream/stills outputs.
@@ -455,6 +458,7 @@ class Recorder:
             "newest_day": newest.isoformat() if newest else None,
             "span_days": span,
             "bytes": total_bytes,
+            "segments": segment_count,
             "dataset_bytes": dataset_bytes,
             "target_days": target,
             "alerted": marker.exists() if target > 0 else False,

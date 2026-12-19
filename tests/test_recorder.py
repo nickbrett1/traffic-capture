@@ -718,7 +718,8 @@ def test_retention_progress_in_snapshot(tmp_path):
         )
     )
     for n in range(3):
-        _mk_day(out, today - timedelta(days=n), nbytes=300)
+        d = _mk_day(out, today - timedelta(days=n), nbytes=300)
+        (d / f"2026121{n}T000000Z.mp4").write_bytes(b"x" * 10)
     rec._prune_once(time.time())
     snap = rec.snapshot()
     ret = snap["retention"]
@@ -727,8 +728,10 @@ def test_retention_progress_in_snapshot(tmp_path):
     assert ret["target_days"] == 90
     assert ret["oldest_day"] == (today - timedelta(days=2)).isoformat()
     assert ret["bytes"] >= 3 * 300
+    assert ret["segments"] == 3
     html = render_status_page(snap)
     assert "3 of 90 days (3%)" in html
+    assert "— 3 segments" in html
     assert 'class="bar' in html
     oldest_fmt = (today - timedelta(days=2)).strftime("%a %d %b %Y")
     assert f"oldest {oldest_fmt}" in html

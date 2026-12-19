@@ -217,6 +217,8 @@ def _retention_cell(snap: dict) -> str:
         f'<span class="bar {bar_cls}"><i style="width:{pct:.1f}%"></i></span>'
     )
     text = f"{have} of {target} days ({pct:.0f}%)"
+    if ret.get("segments") is not None:
+        text += f" — {ret['segments']} segments"
     if reached:
         text += " — target reached"
     oldest = ret.get("oldest_day")
