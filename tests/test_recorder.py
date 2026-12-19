@@ -324,7 +324,7 @@ def _guard_jpeg(shift_x: int = 0, shift_y: int = 0) -> bytes:
     rng = np.random.default_rng(7)
     arr = rng.integers(0, 256, size=(540, 960), dtype=np.uint8)
     # A structured blob at each landmark so a shifted copy still matches.
-    for cx, cy in ((796, 374), (272, 370)):
+    for cx, cy in ((860, 415), (310, 410)):
         arr[cy - 40 : cy + 40, cx - 40 : cx + 40] = 200
     if shift_x or shift_y:
         arr = np.roll(np.roll(arr, shift_y, axis=0), shift_x, axis=1)

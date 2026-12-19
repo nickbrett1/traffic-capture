@@ -26,11 +26,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-# Stage 0 locked landmarks in full-frame 3840x2160 coordinates.
+# Stage 0 locked landmarks in full-frame 3840x2160 coordinates. Both sit well
+# below the road band (which ends at row 1480 at 4K) so the 160x160 template
+# around them never overlaps moving traffic.
 FULL_FRAME_SIZE = (3840, 2160)
 LANDMARKS_4K = {
-    "R2": (3183.0, 1497.0),
-    "L1": (1091.0, 1481.0),
+    "R2": (3440.0, 1660.0),
+    "L1": (1240.0, 1640.0),
 }
 
 # Matching geometry in guard-frame (1920x1080) pixels: a 160x160 template
@@ -38,10 +40,10 @@ LANDMARKS_4K = {
 TEMPLATE_HALF = 80
 SEARCH_RADIUS = 60
 # Threshold on edge-map NCC. Calibrated on real frames: unrelated/noise patches
-# score ~0.04 at the best offset in the search window, while same-scene pairs
-# an hour apart (light/shadow/traffic changes) score 0.6-0.9. 0.45 separates
-# the two without turning a lighting/shadow change into "unmatched".
-MIN_SCORE = 0.45
+# score ~0.04 at the best offset in the search window, while the fixed
+# structures at the landmarks score 0.95-0.99 across an hour of light change.
+# 0.6 separates the two with plenty of headroom for dusk/dawn.
+MIN_SCORE = 0.6
 
 
 def landmarks_for(width: int, height: int) -> dict[str, tuple[float, float]]:
