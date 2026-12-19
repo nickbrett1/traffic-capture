@@ -270,7 +270,7 @@ def render_status_page(snap: dict) -> str:
             "Config",
             _esc(
                 f"{snap['fps']} fps, CRF {snap['crf']}, "
-                f"segment {snap['segment_seconds']} s, "
+                f"segment {_fmt_interval(float(snap['segment_seconds']))}, "
                 f"guard every {_fmt_interval(guard.get('interval_seconds', 3600.0))}"
             ),
         ),
