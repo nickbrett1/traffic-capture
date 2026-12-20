@@ -282,6 +282,19 @@ def test_http_surface(tmp_path):
         j = h.json()
         assert j["ok"] is True and j["recording"] is True
         assert j["guard"]["state"] in ("unknown", "ok")
+        rj = httpx.get(base + "/retention.json")
+        assert rj.status_code == 200
+        rp = rj.json()
+        assert set(rp) >= {
+            "days",
+            "percent",
+            "segments",
+            "dataset_bytes",
+            "free_bytes",
+            "target_reached",
+        }
+        assert 0.0 <= rp["percent"] <= 100.0
+        assert rp["days"].endswith(" / 90")
         s = httpx.get(base + "/status")
         assert s.status_code == 200
         assert "text/html" in s.headers["content-type"]
@@ -760,6 +773,15 @@ def test_retention_progress_in_snapshot(tmp_path):
     assert "GB used" not in html
     assert "GB retained" not in html
     assert "GB free" in html
+    from traffic_capture.server import _retention_payload
+
+    payload = _retention_payload(snap)
+    assert payload["days"] == "3 / 90"
+    assert payload["percent"] == 3.3
+    assert payload["segments"] == 3
+    assert payload["dataset_bytes"] >= 900
+    assert payload["target_reached"] is False
+    assert payload["oldest_day"] == (today - timedelta(days=2)).isoformat()
 
 
 def test_disk_low_stop_alerts_once(tmp_path):

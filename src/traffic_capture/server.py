@@ -1,4 +1,4 @@
-"""Minimal HTTP surface for the recorder: /healthz, /status, /latest.jpg.
+"""Minimal HTTP surface for the recorder: /healthz, /retention.json, /status, /latest.jpg.
 
 No framework, no build step: one ThreadingHTTPServer in the recorder process.
 """
@@ -206,6 +206,29 @@ def _disk_cell(snap: dict, extrap_gb_day: float) -> str:
             est += f" (exceeds free by ~{steady_gb - free:.0f} GB)"
         parts.append(est)
     return _esc(" — ".join(parts))
+
+
+def _retention_payload(snap: dict) -> dict:
+    """Flat JSON view of retention progress for dashboard widgets (gethomepage)."""
+    target = int(snap.get("retention_days") or 0)
+    ret = snap.get("retention") or {}
+    have = int(ret.get("day_count") or 0)
+    pct = 0.0
+    if target > 0:
+        pct = round(max(0.0, min(100.0, have / target * 100.0)), 1)
+    free_gb = snap.get("disk_free_gb")
+    return {
+        "days": f"{have} / {target}" if target > 0 else "off",
+        "day_count": have,
+        "target_days": target,
+        "percent": pct,
+        "segments": int(ret.get("segments") or 0),
+        "dataset_bytes": int(ret.get("dataset_bytes") or ret.get("bytes") or 0),
+        "free_bytes": None if free_gb is None else int(free_gb * 1024**3),
+        "oldest_day": ret.get("oldest_day"),
+        "target_reached": bool(ret.get("alerted")) or (target > 0 and have >= target),
+        "scanned_at": ret.get("scanned_at"),
+    }
 
 
 def _retention_hero(snap: dict) -> str:
@@ -520,6 +543,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(
                 status, "application/json", json.dumps(payload).encode("utf-8")
             )
+            return
+        if path == "/retention.json":
+            snap = rec.snapshot()
+            body = json.dumps(_retention_payload(snap)).encode("utf-8")
+            self._send(200, "application/json", body)
             return
         if path in ("/", "/status"):
             if path == "/":

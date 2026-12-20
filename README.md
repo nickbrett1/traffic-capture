@@ -74,7 +74,10 @@ on ryzen and writes to `/datasets/highway-traffic`:
   (day folders retained / target, oldest day, bytes retained) refreshed each hourly
   prune sweep.
 - **HTTP**: `/healthz` (200/503; includes a `guard` object, never 503 for a moved camera),
-  `/status` (house-styled status page, meta-refresh 10 s).
+  `/retention.json` (flat retention-progress payload for dashboard widgets, e.g. a
+  gethomepage `customapi` tile: `days`, `percent`, `segments`, `dataset_bytes`,
+  `free_bytes`, `oldest_day`, `target_reached`), `/status` (house-styled status
+  page, meta-refresh 10 s).
 
 ## Secret scanning
 
