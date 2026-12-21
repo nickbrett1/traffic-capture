@@ -143,6 +143,7 @@ class Recorder:
         self.stopped_reason: str | None = None
         self.bytes_today = 0
         self.segments_today = 0
+        self._counter_day: date | None = None
         self.disk_free_gb: float | None = None
         self.disk_used_gb: float | None = None
         self.disk_total_gb: float | None = None
@@ -234,11 +235,22 @@ class Recorder:
         with self.lock:
             self.bytes_today = total
             self.segments_today = segments
+            self._counter_day = utc_from_epoch(now).date()
             if self.guard_latest_path.exists():
                 self.latest_frame_path = str(self.guard_latest_path)
             if self.stream_latest_path.exists():
                 self.latest_stream_path = str(self.stream_latest_path)
         self._update_disk_free()
+
+    def _roll_day(self, wall: float) -> None:
+        """Reset the per-day counters when the UTC date changes."""
+        today = utc_from_epoch(wall).date()
+        with self.lock:
+            if self._counter_day == today:
+                return
+            self._counter_day = today
+            self.bytes_today = 0
+            self.segments_today = 0
 
     # ---- gaps ----------------------------------------------------------
 
@@ -622,6 +634,7 @@ class Recorder:
         self.stop_event.wait(self.config.reconnect_backoff_seconds)
 
     def _on_frame(self, frame, wall: float) -> None:
+        self._roll_day(wall)
         with self.lock:
             self.last_frame_wall = wall
 
@@ -1141,6 +1154,7 @@ class Recorder:
 
     def snapshot(self) -> dict:
         now = time.time()
+        self._roll_day(now)
         with self.lock:
             last_frame = self.last_frame_wall
             last_age = None if last_frame is None else round(max(0.0, now - last_frame), 2)

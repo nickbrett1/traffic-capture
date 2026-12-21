@@ -784,6 +784,35 @@ def test_retention_progress_in_snapshot(tmp_path):
     assert payload["oldest_day"] == (today - timedelta(days=2)).isoformat()
 
 
+def test_day_rollover_resets_daily_counters(tmp_path):
+    """Per-day byte/segment counters reset when the UTC date changes."""
+    from datetime import UTC, datetime, timedelta
+
+    out = tmp_path / "out"
+    out.mkdir()
+    rec = Recorder(
+        Config(
+            output_dir=str(out),
+            guard_enabled=False,
+            ntfy_url="http://127.0.0.1:1",
+        )
+    )
+    rec._seed_from_disk()
+    rec.bytes_today = 1234
+    rec.segments_today = 5
+    now = datetime.now(UTC)
+    rec._roll_day(now.timestamp())
+    assert rec.bytes_today == 1234 and rec.segments_today == 5
+    rec._roll_day((now + timedelta(days=1)).timestamp())
+    assert rec.bytes_today == 0 and rec.segments_today == 0
+    # snapshot() also rolls the day lazily, before the next frame arrives.
+    rec._counter_day = (now - timedelta(days=1)).date()
+    rec.bytes_today = 999
+    rec.segments_today = 3
+    snap = rec.snapshot()
+    assert snap["bytes_today"] == 0 and snap["segments_today"] == 0
+
+
 def test_disk_low_stop_alerts_once(tmp_path):
     from traffic_capture.recorder import Recorder
 
