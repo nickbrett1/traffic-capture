@@ -277,7 +277,13 @@ def render_status_page(snap: dict) -> str:
     elapsed_today = mid.hour * 3600 + mid.minute * 60 + mid.second
     elapsed_today = max(1, elapsed_today)
     bytes_today = snap["bytes_today"]
-    extrap_gb_day = (bytes_today / elapsed_today) * 86400 / 1e9
+    hist_gb_day = (snap.get("retention") or {}).get("gb_per_day")
+    if hist_gb_day and hist_gb_day > 0:
+        extrap_gb_day = float(hist_gb_day)
+        rate_text = f"~{extrap_gb_day:.2f} GB/day average over retained data"
+    else:
+        extrap_gb_day = (bytes_today / elapsed_today) * 86400 / 1e9
+        rate_text = f"~{extrap_gb_day:.2f} GB/day extrapolated"
 
     recording = bool(snap["recording"])
     rec_text = "recording" if recording else "not recording"
@@ -338,7 +344,7 @@ def render_status_page(snap: dict) -> str:
         ("Recording", f'<span class="pill {pill_cls}">{_esc(rec_text)}</span>'),
         (
             "Bytes written today",
-            _esc(f"{_fmt_bytes(bytes_today)} — ~{extrap_gb_day:.2f} GB/day extrapolated"),
+            _esc(f"{_fmt_bytes(bytes_today)} — {rate_text}"),
         ),
         ("Disk space", _esc(disk_text)),
         ("Gaps today", _esc(snap["gaps_today"])),

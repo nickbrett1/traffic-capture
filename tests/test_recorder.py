@@ -758,6 +758,10 @@ def test_retention_progress_in_snapshot(tmp_path):
     assert ret["oldest_day"] == (today - timedelta(days=2)).isoformat()
     assert ret["bytes"] >= 3 * 300
     assert ret["segments"] == 3
+    assert ret["recorded_seconds"] == 3 * 600
+    # No manifests in the fixture: duration falls back to segment_seconds.
+    expected_rate = (900 / 1e9) / (1800 / 86400)
+    assert abs(ret["gb_per_day"] - expected_rate) < 1e-9
     html = render_status_page(snap)
     assert "3 of 90 days (3%)" in html
     assert "— 3 segments" in html
@@ -773,6 +777,9 @@ def test_retention_progress_in_snapshot(tmp_path):
     assert "GB used" not in html
     assert "GB retained" not in html
     assert "GB free" in html
+    # Rate comes from retained history, not just today's elapsed clock.
+    assert "average over retained data" in html
+    assert "extrapolated" not in html
     from traffic_capture.server import _retention_payload
 
     payload = _retention_payload(snap)

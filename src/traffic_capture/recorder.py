@@ -437,15 +437,34 @@ class Recorder:
         days = [d for d, _ in dirs]
         total_bytes = 0
         segment_count = 0
+        mp4_bytes = 0
+        recorded_seconds = 0.0
         for _d, day_dir in dirs:
             try:
                 for f in day_dir.iterdir():
                     if f.is_file():
-                        total_bytes += f.stat().st_size
+                        size = f.stat().st_size
+                        total_bytes += size
                         if f.suffix == ".mp4":
                             segment_count += 1
+                            mp4_bytes += size
+                            duration = float(c.segment_seconds)
+                            try:
+                                manifest = json.loads(
+                                    f.with_suffix(".json").read_text(encoding="utf-8")
+                                )
+                                duration = float(manifest.get("duration_s", duration))
+                            except (OSError, ValueError, TypeError):
+                                pass
+                            if duration > 0:
+                                recorded_seconds += duration
             except OSError:
                 pass
+        gb_per_day = (
+            (mp4_bytes / 1e9) / (recorded_seconds / 86400.0)
+            if recorded_seconds > 0
+            else None
+        )
         # Whole dataset footprint: segments plus guard/stream/stills outputs.
         out_root = Path(c.output_dir)
         dataset_bytes = 0
@@ -471,6 +490,8 @@ class Recorder:
             "span_days": span,
             "bytes": total_bytes,
             "segments": segment_count,
+            "recorded_seconds": round(recorded_seconds, 3),
+            "gb_per_day": gb_per_day,
             "dataset_bytes": dataset_bytes,
             "target_days": target,
             "alerted": marker.exists() if target > 0 else False,
