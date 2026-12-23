@@ -48,10 +48,12 @@ LANDMARKS_4K = {
 # the correlation peak is sharp in both axes.
 TEMPLATE_HALF = 120
 SEARCH_RADIUS = 60
-# Threshold on signed-gradient NCC. Calibrated on real frames across 09:00-15:00
-# local: the two landmarks score 0.62-0.86 (same-hour baseline 0.72-0.86, worst
-# cross-hour pair 0.52) while unrelated patches score well under 0.2.
-MIN_SCORE = 0.4
+# Threshold on signed-gradient NCC. Calibrated on real frames: daylight pairs
+# score 0.52-0.86, but at night L1 (low-contrast, mostly dark) falls to ~0.32
+# with a ~0.09 margin while unrelated patches still score well under 0.2. 0.30
+# keeps the night-time L1 landmark trusted so a real drift there is not missed
+# (an untrusted landmark is never allowed to produce an "ok" verdict).
+MIN_SCORE = 0.30
 # A peak is only trusted for drift when it beats the best score elsewhere in the
 # search window by at least this much. Real landmarks have margins >= 0.11
 # (0.34-0.6 for R2) across the day; a ridge/aperture patch has a margin of
@@ -203,12 +205,20 @@ def check_frame(
 
     Both frames are converted to signed gradient maps (gx, gy) before matching,
     so lighting changes do not move the score. A landmark whose correlation
-    peak is not clearly unique (ridge/aperture) is not trusted for drift.
+    peak is not clearly unique (ridge/aperture) or too weak is not trusted for
+    drift.
+
+    "ok" requires EVERY landmark to be trusted and within tolerance: a partial
+    match (e.g. one landmark untrusted at night) must not report "ok", otherwise
+    a drifted camera could look "back in place" just because the landmark that
+    showed the drift is ignored. Any trusted landmark over tolerance -> "moved";
+    else any untrusted landmark -> "unmatched".
 
     Returns {"state": "ok"|"moved"|"unmatched", "drift_px": float|None,
              "landmark": str|None, "landmarks": {...}}.
     Drift is the Euclidean pixel offset of the worst-trusted landmark, in
-    guard-frame (1920x1080) pixels.
+    guard-frame (1920x1080) pixels (None when not all landmarks are trusted and
+    none is over tolerance).
     """
     ref_grad = grad_maps(ref_gray)
     frame_grad = grad_maps(frame_gray)
@@ -228,10 +238,13 @@ def check_frame(
         drift = None
         worst_name = None
 
-    if not trusted:
-        state = "unmatched"
-    elif drift is not None and drift > tolerance_px:
+    if trusted and drift is not None and drift > tolerance_px:
         state = "moved"
+    elif len(trusted) < len(per):
+        # At least one landmark could not be trusted: refuse to certify "ok".
+        state = "unmatched"
+        drift = None
+        worst_name = None
     else:
         state = "ok"
 

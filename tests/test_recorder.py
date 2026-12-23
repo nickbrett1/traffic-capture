@@ -404,6 +404,50 @@ def test_guard_detects_shifted_frame():
     assert unmatched["state"] == "unmatched"
 
 
+def test_guard_partial_trust_never_reports_ok(monkeypatch):
+    import numpy as np
+
+    from traffic_capture import guard
+
+    ref = np.zeros((1080, 1920), dtype=np.float64)
+
+    def result(score, dx, dy, ambiguous=False):
+        return {
+            "matched": score >= guard.MIN_SCORE,
+            "score": score,
+            "margin": 0.2,
+            "ambiguous": ambiguous,
+            "dx": dx,
+            "dy": dy,
+            "drift_px": (dx * dx + dy * dy) ** 0.5,
+            "x": 0,
+            "y": 0,
+        }
+
+    # One landmark trusted and within tolerance, the other untrusted (e.g. a
+    # night-time score below MIN_SCORE): must NOT be reported as ok.
+    calls = iter([result(0.9, 0, 0), result(0.1, 0, 0)])
+    monkeypatch.setattr(guard, "_match_one", lambda *a, **k: next(calls))
+    res = guard.check_frame(ref, ref, 1920, 1080, tolerance_px=8)
+    assert res["state"] == "unmatched"
+    assert res["drift_px"] is None
+    assert res["landmark"] is None
+
+    # A trusted landmark over tolerance still wins over an untrusted one.
+    calls = iter([result(0.9, 12.0, 0.0), result(0.1, 0, 0)])
+    monkeypatch.setattr(guard, "_match_one", lambda *a, **k: next(calls))
+    res = guard.check_frame(ref, ref, 1920, 1080, tolerance_px=8)
+    assert res["state"] == "moved"
+    assert res["drift_px"] == 12.0
+
+    # All landmarks trusted and within tolerance -> ok.
+    calls = iter([result(0.9, 0, 0), result(0.31, 2, 0)])
+    monkeypatch.setattr(guard, "_match_one", lambda *a, **k: next(calls))
+    res = guard.check_frame(ref, ref, 1920, 1080, tolerance_px=8)
+    assert res["state"] == "ok"
+    assert res["drift_px"] == 2.0
+
+
 def test_guard_is_tolerant_to_lighting_change():
     """A non-linear lighting change (gamma) must not trip the guard."""
     import numpy as np
