@@ -96,7 +96,7 @@ on ryzen and writes to `/datasets/highway-traffic`:
   (useful at night when the matcher cannot certify `ok`). The mode stops on
   **Done**, when the page is left, or after 15 minutes, and an immediate normal
   guard check then refreshes `/status` (and the `camera back in place` alert on
-  transition). Endpoints: `POST /reorient/start|stop|adopt`, `GET /reorient`,
+  transition). Endpoints: `POST /reorient/start|stop|adopt`, `POST /guard/check`, `GET /reorient`,
   `/reorient/status.json`, `/reorient/current.jpg`, `/reorient/baseline.jpg`. The
   `guard/reorient/` frame is the only extra file written while the mode is active
   (unless a baseline is adopted).
