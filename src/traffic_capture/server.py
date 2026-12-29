@@ -99,6 +99,9 @@ REORIENT_PAGE_CSS = """
 .reo-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;padding:10px 4px 2px}
 .reo-blend{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-muted)}
 .reo-controls input[type=range]{flex:1 1 180px;accent-color:var(--accent)}
+.reo-blend-box{display:inline-flex;align-items:center;gap:10px;flex:1 1 240px}
+.reo-blend-box[hidden]{display:none}
+.reo-select{min-height:var(--tap);padding:0 10px;border-radius:var(--radius-pill);border:1px solid var(--line-strong);background:var(--bg-raised);color:var(--ink);font:inherit;font-size:12px}
 .reo-toggle{display:inline-flex;align-items:center;gap:6px;color:var(--ink-dim);font-size:12px}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--tap);padding:0 14px;border-radius:var(--radius-pill);border:1px solid var(--line-strong);background:var(--bg-raised);color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
 .btn:hover{background:var(--bg-hover);text-decoration:none}
@@ -126,12 +129,14 @@ REORIENT_PAGE_SCRIPT = r"""
   var hintEl = document.getElementById('hint');
   var modeEl = document.getElementById('mode-status');
   var emptyEl = document.getElementById('empty');
-  var flipBtn = document.getElementById('flip');
+  var viewMode = document.getElementById('view-mode');
+  var blendBox = document.getElementById('blend-box');
   var finishBtn = document.getElementById('finish');
 
   var state = null;
   var baseImg = new Image();
   var liveImg = new Image();
+  var edgeCanvas = null;
   var baseReady = false;
   var liveReady = false;
   var loadedBaseHour = null;
@@ -141,6 +146,73 @@ REORIENT_PAGE_SCRIPT = r"""
   function fmtSigned(n) {
     n = Math.round(n || 0);
     return (n > 0 ? '+' : '') + n;
+  }
+
+  // Sobel edge extraction from the baseline, drawn as a bright wireframe over
+  // the live frame. Computed at <= 960 px wide once per baseline to stay cheap.
+  function buildEdges(img) {
+    var iw = img.naturalWidth || img.width;
+    var ih = img.naturalHeight || img.height;
+    if (!iw || !ih) return null;
+    var scale = Math.min(1, 960 / iw);
+    var w = Math.max(2, Math.round(iw * scale));
+    var h = Math.max(2, Math.round(ih * scale));
+    var off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    var octx = off.getContext('2d');
+    octx.drawImage(img, 0, 0, w, h);
+    var src = octx.getImageData(0, 0, w, h);
+    var d = src.data;
+    var gray = new Float32Array(w * h);
+    var i, j, p;
+    for (i = 0, j = 0; i < d.length; i += 4, j++) {
+      gray[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    }
+    var mag = new Float32Array(w * h);
+    var x, y, idx;
+    for (y = 1; y < h - 1; y++) {
+      for (x = 1; x < w - 1; x++) {
+        idx = y * w + x;
+        var gx = (gray[idx - w + 1] + 2 * gray[idx + 1] + gray[idx + w + 1]) -
+                 (gray[idx - w - 1] + 2 * gray[idx - 1] + gray[idx + w - 1]);
+        var gy = (gray[idx + w - 1] + 2 * gray[idx + w] + gray[idx + w + 1]) -
+                 (gray[idx - w - 1] + 2 * gray[idx - w] + gray[idx - w + 1]);
+        mag[idx] = Math.sqrt(gx * gx + gy * gy);
+      }
+    }
+    var out = octx.createImageData(w, h);
+    var od = out.data;
+    var thr = 85;
+    for (y = 1; y < h - 1; y++) {
+      for (x = 1; x < w - 1; x++) {
+        idx = y * w + x;
+        var m = mag[idx];
+        if (m <= thr) continue;
+        p = idx * 4;
+        // amber wireframe line
+        od[p] = 252;
+        od[p + 1] = 211;
+        od[p + 2] = 77;
+        od[p + 3] = Math.min(255, 95 + Math.round((m - thr) * 0.45));
+        // dark halo on adjacent non-edge pixels so lines read on bright scenes
+        var nb = [idx - 1, idx + 1, idx - w, idx + w];
+        for (var k = 0; k < nb.length; k++) {
+          var ni = nb[k];
+          if (mag[ni] <= thr) {
+            var q = ni * 4;
+            if (od[q + 3] === 0) {
+              od[q] = 4;
+              od[q + 1] = 8;
+              od[q + 2] = 16;
+              od[q + 3] = 150;
+            }
+          }
+        }
+      }
+    }
+    octx.putImageData(out, 0, 0);
+    return off;
   }
 
   function drawMarks() {
@@ -201,15 +273,44 @@ REORIENT_PAGE_SCRIPT = r"""
 
   function draw() {
     var w = canvas.width, h = canvas.height;
+    var mode = viewMode ? viewMode.value : 'wire';
     ctx.clearRect(0, 0, w, h);
-    if (baseReady) {
-      ctx.globalAlpha = 1;
-      ctx.drawImage(baseImg, 0, 0, w, h);
-    }
-    if (liveReady) {
-      ctx.globalAlpha = baseReady ? Number(blend.value) / 100 : 1;
-      ctx.drawImage(liveImg, 0, 0, w, h);
-      ctx.globalAlpha = 1;
+    if (mode === 'blend') {
+      if (baseReady) {
+        ctx.globalAlpha = 1;
+        ctx.drawImage(baseImg, 0, 0, w, h);
+      }
+      if (liveReady) {
+        ctx.globalAlpha = baseReady ? Number(blend.value) / 100 : 1;
+        ctx.drawImage(liveImg, 0, 0, w, h);
+        ctx.globalAlpha = 1;
+      }
+    } else if (mode === 'live') {
+      if (liveReady) {
+        ctx.globalAlpha = 1;
+        ctx.drawImage(liveImg, 0, 0, w, h);
+      } else if (baseReady) {
+        ctx.globalAlpha = 1;
+        ctx.drawImage(baseImg, 0, 0, w, h);
+      }
+    } else {
+      // Wireframe: dimmed live image with the baseline's edge lines on top.
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, w, h);
+      if (liveReady) {
+        ctx.globalAlpha = 0.72;
+        ctx.drawImage(liveImg, 0, 0, w, h);
+        ctx.globalAlpha = 1;
+      } else if (baseReady) {
+        ctx.globalAlpha = 0.4;
+        ctx.drawImage(baseImg, 0, 0, w, h);
+        ctx.globalAlpha = 1;
+      }
+      if (baseReady && edgeCanvas) {
+        ctx.globalAlpha = 0.95;
+        ctx.drawImage(edgeCanvas, 0, 0, w, h);
+        ctx.globalAlpha = 1;
+      }
     }
     if (marks.checked && state && state.landmarks) drawMarks();
     if (!baseReady && !liveReady) {
@@ -232,7 +333,7 @@ REORIENT_PAGE_SCRIPT = r"""
       if (!worst || (m.drift_px || 0) > (worst.drift_px || 0)) worst = m;
     });
     if (!worst) {
-      return 'Landmark match is untrusted right now (dark or occluded) - use the ghost overlay to line the scene up.';
+      return 'Landmark match is untrusted right now (dark or occluded) - use the wireframe overlay to line the scene up.';
     }
     var drift = worst.drift_px || 0;
     var tol = state.tolerance_px || 8;
@@ -292,10 +393,16 @@ REORIENT_PAGE_SCRIPT = r"""
       if (s.baseline_available && (loadedBaseHour !== s.baseline_hour || !baseReady)) {
         loadedBaseHour = s.baseline_hour;
         baseReady = false;
+        edgeCanvas = null;
         var b = new Image();
         b.onload = function () {
           baseImg = b;
           baseReady = true;
+          try {
+            edgeCanvas = buildEdges(b);
+          } catch (e) {
+            edgeCanvas = null;
+          }
           draw();
         };
         b.src = baselineUrl + '?h=' + encodeURIComponent(s.baseline_hour);
@@ -337,13 +444,12 @@ REORIENT_PAGE_SCRIPT = r"""
     draw();
   });
   marks.addEventListener('change', draw);
-  flipBtn.addEventListener('click', function () {
-    var liveOnly = Number(blend.value) === 100;
-    blend.value = liveOnly ? 50 : 100;
-    blendVal.textContent = blend.value + '% live';
-    flipBtn.textContent = liveOnly ? 'Show live only' : 'Blend 50/50';
-    draw();
-  });
+  if (viewMode) {
+    viewMode.addEventListener('change', function () {
+      if (blendBox) blendBox.hidden = viewMode.value !== 'blend';
+      draw();
+    });
+  }
   finishBtn.addEventListener('click', finish);
   window.addEventListener('pagehide', stopMode);
 
@@ -401,15 +507,22 @@ def render_reorient_page(snap: dict) -> str:
 <div class="reo-empty" id="empty" hidden>Waiting for camera frames...</div>
 </div>
 <div class="reo-controls">
+<label class="reo-toggle" for="view-mode">View</label>
+<select id="view-mode" class="reo-select" aria-label="Overlay view mode">
+<option value="wire" selected>Wireframe</option>
+<option value="blend">Blend (ghost)</option>
+<option value="live">Live only</option>
+</select>
+<span class="reo-blend-box" id="blend-box" hidden>
 <span class="reo-blend">Baseline</span>
 <input id="blend" type="range" min="0" max="100" value="50" aria-label="Baseline to live blend">
 <span class="reo-blend">Live</span>
 <span class="hint" id="blend-val">50% live</span>
+</span>
 <label class="reo-toggle"><input id="marks" type="checkbox" checked> landmarks</label>
-<button class="btn" type="button" id="flip">Show live only</button>
 </div>
 </div>
-<p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Cyan marks the baseline landmark position; green/red marks where it matched live. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
+<p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Wireframe shows the baseline's edges in amber over the live frame; cyan marks the baseline landmark position and green/red marks where it matched. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
 <p class="hint" id="mode-status"></p>
 <footer class="micro" style="margin-top:12px"><span id="build-info">{_esc(_build_footer(snap))}</span></footer>
 </main>

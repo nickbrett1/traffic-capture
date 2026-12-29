@@ -75,9 +75,10 @@ on ryzen and writes to `/datasets/highway-traffic`:
   prune sweep.
 - **Reorient mode** (`/reorient`, linked from the status page and shown as a banner
   while the camera is `moved`): a live alignment view for nudging the mount back. It
-  blends the nearest-hour baseline with the live guard frame (slider from baseline to
-  live) and overlays each landmark's expected vs matched position, with per-landmark
-  `dx`/`dy` offsets and a plain-language pan/tilt hint. The recorder matches about every
+  overlays the nearest-hour baseline's edges (amber wireframe, Sobel) on the dimmed
+  live guard frame by default, with a Blend/baseline-to-live slider and Live-only
+  mode in the View selector, and overlays each landmark's expected vs matched
+  position with per-landmark `dx`/`dy` offsets and a plain-language pan/tilt hint. The recorder matches about every
   1.5 s while the page is open and updates `/reorient/status.json` plus
   `guard/reorient/latest.jpg`. Reorient checks are read-only: they never write
   baselines, trip evidence, or alerts. The mode stops on **Done**, when the page is
