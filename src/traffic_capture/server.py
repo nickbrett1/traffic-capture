@@ -123,7 +123,9 @@ button.reo-cta{-webkit-appearance:none;appearance:none}
 .reo-fs-bar{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding-top:8px}
 .reo-fs-bar .reo-controls{padding:2px 0 0;flex:1 1 260px}
 .reo-fs-bar .btn{min-height:var(--tap)}
-.guard-check{white-space:nowrap;margin-left:4px}
+.guard-check-row{display:block;margin-top:12px}
+.guard-check{white-space:nowrap}
+@media (min-width:601px){.guard-check-row{display:inline-block;margin-top:0;margin-left:8px;vertical-align:middle}}
 body.fs-open{overflow:hidden}
 """
 
@@ -1096,7 +1098,9 @@ def render_status_page(snap: dict) -> str:
             "Camera position guard",
             f'<span class="pill {g_cls}">{_esc(g_state)}</span> '
             f'<span class="hint">{_esc(g_text)}</span> '
-            '<button class="btn guard-check" type="button" id="verify-now">Verify now</button>',
+            '<span class="guard-check-row">'
+            '<button class="btn guard-check" type="button" id="verify-now">Verify now</button>'
+            "</span>",
         ),
         (
             "Config",
