@@ -99,6 +99,31 @@ def select_baseline_hour(hour: int, available: list[int]) -> int | None:
     return min(sorted(available), key=key)
 
 
+def landmarks_peaked_within(res: dict, max_drift_px: float) -> bool:
+    """True when every landmark's correlation peak sits within `max_drift_px`
+    of its expected position, even if some are below the trust threshold.
+
+    Used only to let an hour's baseline refresh across a lighting change: a
+    night baseline compared against a daylight frame can drop below MIN_SCORE
+    while every landmark still peaks at ~0 offset, which would otherwise leave
+    the guard `unmatched` at that hour forever. Ambiguous (ridge) peaks, noise
+    level scores, and any peak off by more than `max_drift_px` do not qualify.
+    """
+    lms = res.get("landmarks") or {}
+    if not lms:
+        return False
+    for m in lms.values():
+        if m.get("drift_px") is None or m.get("ambiguous"):
+            return False
+        if m["drift_px"] > max_drift_px:
+            return False
+        if not m.get("matched") and (m.get("score") or 0.0) < 0.12:
+            return False
+        if (m.get("margin") or 0.0) < 0.02:
+            return False
+    return True
+
+
 def segment_stamp(ts: float) -> str:
     return utc_from_epoch(ts).strftime("%Y%m%dT%H%M%SZ")
 
@@ -178,6 +203,7 @@ class Recorder:
         self._guard_next_check_wall = 0.0
         self._guard_prev_state = "unknown"
         self._guard_last_alert_wall = 0.0
+        self._guard_last_heal_wall = 0.0
         self._guard_executor: ThreadPoolExecutor | None = None
         # Reorient-mode state (see start_reorient / _run_reorient_check).
         self._reorient_until = 0.0
@@ -1059,6 +1085,20 @@ class Recorder:
             **self.reorient_snapshot(),
         }
 
+    def request_guard_check(self) -> bool:
+        """Schedule an immediate normal guard check on the next frame.
+
+        Returns False while reorient mode is active: its live read-only check
+        is already running every couple of seconds and a normal check would
+        race with it.
+        """
+        with self.lock:
+            if time.time() < self._reorient_until:
+                return False
+            self._guard_next_check_wall = 0.0
+        log.info("guard check requested")
+        return True
+
     def reorient_baseline(self, wall: float | None = None) -> tuple[Path | None, int | None]:
         """The baseline JPEG the guard would compare against right now."""
         now = time.time() if wall is None else wall
@@ -1229,12 +1269,18 @@ class Recorder:
             # for the current hour, but only while the camera looks healthy
             # and sits within a tight drift of the baseline it matched.
             refreshed = False
+            healed = False
             drift = res["drift_px"]
-            if (
-                res["state"] == "ok"
-                and drift is not None
-                and drift <= min(BASELINE_REFRESH_MAX_DRIFT_PX, c.guard_tolerance_px)
-            ):
+            tight = min(BASELINE_REFRESH_MAX_DRIFT_PX, c.guard_tolerance_px)
+            refresh_ok = res["state"] == "ok" and drift is not None and drift <= tight
+            if res["state"] == "unmatched" and landmarks_peaked_within(res, tight):
+                # Cross-lighting deadlock: the match cannot be trusted (e.g. a
+                # night baseline vs a daylight frame) but every landmark still
+                # peaks within the tight refresh drift, so refresh this hour's
+                # baseline and re-check right away against the fresh one.
+                refresh_ok = True
+                healed = True
+            if refresh_ok:
                 try:
                     save_jpeg(img, hour_path, quality=c.guard_frame_quality)
                     refreshed = True
@@ -1268,6 +1314,14 @@ class Recorder:
                 log.info(
                     "guard baseline captured: hour=%02d path=%s", now_hour, hour_path
                 )
+            if refreshed and healed:
+                # Re-check immediately against the fresh baseline (settles to
+                # ok when the only problem was lighting), at most once a minute
+                # so a permanently low-contrast frame cannot spin the matcher.
+                with self.lock:
+                    if now - self._guard_last_heal_wall > 60.0:
+                        self._guard_last_heal_wall = now
+                        self._guard_next_check_wall = 0.0
             evidence = None
             if res["state"] == "moved" and (
                 prev != "moved"

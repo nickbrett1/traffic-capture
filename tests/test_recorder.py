@@ -304,6 +304,7 @@ def test_http_surface(tmp_path):
         assert "/latest.jpg" in s.text
         assert "/latest-stream.jpg" in s.text
         assert "Camera position guard" in s.text
+        assert 'id="verify-now"' in s.text and "/guard/check" in s.text
         assert "What is recorded" not in s.text
         assert "build dev" in s.text
         assert 'id="build-info"' in s.text
@@ -977,6 +978,10 @@ def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
         r = httpx.post(base + "/reorient/start")
         assert r.status_code == 200
         assert r.json()["active"] is True
+        # A manual guard check is declined while reorient mode is running.
+        gc = httpx.post(base + "/guard/check")
+        assert gc.status_code == 200
+        assert gc.json()["requested"] is False
 
         # Page and static/JPEG endpoints exist.
         page = httpx.get(base + "/reorient")
@@ -1049,6 +1054,14 @@ def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
             time.sleep(0.1)
         assert rec.snapshot()["guard"]["state"] == "ok"
         assert list((out / "guard" / "trips").glob("*.jpg")) == []
+        # "Verify now" runs a normal guard check immediately.
+        before_check = rec.snapshot()["guard"]["checked_at"]
+        gc = httpx.post(base + "/guard/check")
+        assert gc.status_code == 200
+        body = gc.json()
+        assert body["requested"] is True
+        assert body["guard"]["checked_at"] != before_check
+        assert body["guard"]["state"] == "ok"
         assert httpx.post(base + "/nope").status_code == 404
     finally:
         httpd.shutdown()
@@ -1161,6 +1174,33 @@ def test_reorient_adopt_baseline(tmp_path, monkeypatch):
         frames.running = False
         server.shutdown()
         server.server_close()
+
+
+def test_landmarks_peaked_within_gates_lighting_heal():
+    """Cross-lighting baseline refresh only when every peak sits at ~0 offset."""
+    from traffic_capture.recorder import landmarks_peaked_within
+
+    # Day frame vs night baseline: R2 below trust threshold but peaking at 0,0.
+    res = {
+        "state": "unmatched",
+        "landmarks": {
+            "R2": {"matched": False, "score": 0.21, "margin": 0.054, "ambiguous": False, "drift_px": 0.0},
+            "L1": {"matched": True, "score": 0.35, "margin": 0.16, "ambiguous": False, "drift_px": 0.0},
+        },
+    }
+    assert landmarks_peaked_within(res, 2.0) is True
+
+    def with_lm(**over):
+        out = {"state": "unmatched", "landmarks": {k: dict(v) for k, v in res["landmarks"].items()}}
+        out["landmarks"]["R2"].update(over)
+        return out
+
+    assert landmarks_peaked_within(with_lm(drift_px=14.0), 2.0) is False
+    assert landmarks_peaked_within(with_lm(ambiguous=True), 2.0) is False
+    assert landmarks_peaked_within(with_lm(score=0.04, margin=0.003), 2.0) is False
+    assert landmarks_peaked_within(with_lm(margin=0.001), 2.0) is False
+    assert landmarks_peaked_within(with_lm(drift_px=None), 2.0) is False
+    assert landmarks_peaked_within({"state": "unmatched", "landmarks": {}}, 2.0) is False
 
 
 def test_build_footer_formats_short_id_and_utc_time():

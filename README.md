@@ -53,7 +53,12 @@ on ryzen and writes to `/datasets/highway-traffic`:
   above the runner-up offset (a ridge/aperture patch) is treated as ambiguous rather
   than trusted for drift, so a soft patch cannot produce a false `moved`. If the current hour has no baseline yet, the first good frame seeds it; a
   baseline is refreshed from the current frame only on an `ok` check with drift ≤ 2 px,
-  so a slow camera walk cannot be absorbed. No baselines at all (fresh volume or after
+  so a slow camera walk cannot be absorbed. The one exception is a lighting change: an
+  `unmatched` check where every landmark still peaks within 2 px (e.g. a night baseline
+  against a daylight frame) refreshes the hour's baseline and immediately re-checks, so
+  the guard heals instead of staying unverified all day. `POST /guard/check` (the
+  **Verify now** button on `/status`'s guard row) runs a normal check right away. No
+  baselines at all (fresh volume or after
   deleting `guard/baselines/`) bootstraps from the next frame at the current hour. Drift
   over `CAPTURE_GUARD_TOLERANCE_PX` (default 8) sets `moved`, writes one evidence still
   to `guard/trips/`, and POSTs to ntfy (`CAPTURE_NTFY_URL`, topic `CAPTURE_NTFY_TOPIC`,

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import json
+import time
 from datetime import UTC, datetime
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -122,6 +123,7 @@ button.reo-cta{-webkit-appearance:none;appearance:none}
 .reo-fs-bar{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding-top:8px}
 .reo-fs-bar .reo-controls{padding:2px 0 0;flex:1 1 260px}
 .reo-fs-bar .btn{min-height:var(--tap)}
+.guard-check{white-space:nowrap;margin-left:4px}
 body.fs-open{overflow:hidden}
 """
 
@@ -1093,7 +1095,8 @@ def render_status_page(snap: dict) -> str:
         (
             "Camera position guard",
             f'<span class="pill {g_cls}">{_esc(g_state)}</span> '
-            f'<span class="hint">{_esc(g_text)}</span>',
+            f'<span class="hint">{_esc(g_text)}</span> '
+            '<button class="btn guard-check" type="button" id="verify-now">Verify now</button>',
         ),
         (
             "Config",
@@ -1207,6 +1210,20 @@ def render_status_page(snap: dict) -> str:
     var saved = sessionStorage.getItem(KEY);
     if (saved) open(saved);
   }} catch (e) {{}}
+  var verifyBtn = document.getElementById('verify-now');
+  if (verifyBtn) {{
+    verifyBtn.addEventListener('click', function () {{
+      verifyBtn.disabled = true;
+      verifyBtn.textContent = 'Checking...';
+      fetch('/guard/check', {{method: 'POST'}})
+        .then(function (r) {{ return r.json(); }})
+        .then(function () {{ window.location.reload(); }})
+        .catch(function () {{
+          verifyBtn.disabled = false;
+          verifyBtn.textContent = 'Verify now';
+        }});
+    }});
+  }}
 }})();
 </script>
 </body>
@@ -1380,6 +1397,27 @@ class _Handler(BaseHTTPRequestHandler):
             payload = rec.stop_reorient()
         elif path == "/reorient/adopt":
             payload = rec.adopt_reorient_baseline()
+        elif path == "/guard/check":
+            before = rec.snapshot()["guard"].get("checked_at")
+            requested = rec.request_guard_check()
+            snap = rec.snapshot()
+            if requested:
+                deadline = time.time() + 6.0
+                changed_at = None
+                while time.time() < deadline:
+                    snap = rec.snapshot()
+                    guard = snap["guard"]
+                    if guard.get("checked_at") != before:
+                        changed_at = changed_at or time.time()
+                        if guard.get("state") != "unmatched":
+                            break
+                        # An unmatched verdict may be a lighting-mismatch
+                        # baseline refresh followed by an immediate recheck;
+                        # give that a moment to settle before reporting.
+                        if time.time() - changed_at >= 1.5:
+                            break
+                    time.sleep(0.05)
+            payload = {"requested": requested, "guard": snap["guard"]}
         else:
             self._send(404, "text/plain", b"not found\n")
             return
