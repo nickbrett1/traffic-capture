@@ -103,7 +103,8 @@ REORIENT_PAGE_CSS = """
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--tap);padding:0 14px;border-radius:var(--radius-pill);border:1px solid var(--line-strong);background:var(--bg-raised);color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
 .btn:hover{background:var(--bg-hover);text-decoration:none}
 .btn.primary{border-color:var(--accent-line-strong);background:var(--accent-soft);color:var(--accent)}
-.reo-cta{display:flex;width:100%;justify-content:flex-start;text-align:left;white-space:normal;line-height:1.3;padding:10px 14px;margin:12px 0 0;border-radius:var(--radius)}
+.reo-cta{width:auto;margin:12px 0 0;padding:10px 18px;border-color:var(--bad);background:var(--bad-bg);color:var(--bad);font-weight:700;white-space:nowrap}
+.reo-cta:hover{background:rgba(248,113,113,.32);text-decoration:none}
 .guard-link{white-space:nowrap;margin-left:4px}
 """
 
@@ -727,8 +728,7 @@ def render_status_page(snap: dict) -> str:
         else '<p class="empty">No guard frame captured yet.</p>'
     )
     guard_cta = (
-        '<a class="btn primary reo-cta" href="/reorient">Camera moved - open '
-        "reorient mode to nudge it back &#8594;</a>"
+        '<a class="btn reo-cta" href="/reorient" role="button">Camera Moved</a>'
         if g_state == "moved"
         else ""
     )
