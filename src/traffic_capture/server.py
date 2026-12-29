@@ -994,6 +994,19 @@ def _retention_hero(snap: dict) -> str:
     )
 
 
+def _guard_cta(guard_state: str) -> str:
+    """Warning-button entry into reorient mode for non-ok guard states."""
+    label = {
+        "moved": "Camera Moved",
+        "unmatched": "Camera Unverified",
+    }.get(guard_state)
+    if label is None:
+        return ""
+    return (
+        f'<a class="btn reo-cta" href="/reorient" role="button">{_esc(label)}</a>'
+    )
+
+
 def render_status_page(snap: dict) -> str:
     now = snap["now"]
     tz_name = snap.get("display_tz") or "America/New_York"
@@ -1102,11 +1115,7 @@ def render_status_page(snap: dict) -> str:
         if snap.get("latest_frame_path")
         else '<p class="empty">No guard frame captured yet.</p>'
     )
-    guard_cta = (
-        '<a class="btn reo-cta" href="/reorient" role="button">Camera Moved</a>'
-        if g_state == "moved"
-        else ""
-    )
+    guard_cta = _guard_cta(g_state)
     stream_img = (
         '<button class="zoom" type="button" data-shot="stream" '
         'aria-label="Expand traffic stream frame to full screen">'

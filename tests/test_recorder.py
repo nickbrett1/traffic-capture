@@ -603,6 +603,13 @@ def test_guard_trip_alerts_once_and_healthz_stays_200(tmp_path):
         assert "Camera position guard" in st.text
         assert "Camera Moved" in st.text
         assert 'class="btn reo-cta"' in st.text
+        # Unmatched (e.g. unverifiable at night) also gets the warning button.
+        from traffic_capture.server import _guard_cta
+
+        assert "Camera Unverified" in _guard_cta("unmatched")
+        assert 'href="/reorient"' in _guard_cta("unmatched")
+        assert _guard_cta("ok") == ""
+        assert "Camera Moved" in _guard_cta("moved")
         lj = httpx.get(base + "/latest.jpg")
         assert lj.status_code == 200 and lj.headers["content-type"] == "image/jpeg"
         ls = httpx.get(base + "/latest-stream.jpg")
