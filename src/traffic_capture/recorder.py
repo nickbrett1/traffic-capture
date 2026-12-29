@@ -981,6 +981,84 @@ class Recorder:
             log.info("reorient mode stopped")
         return self.reorient_snapshot()
 
+    def adopt_reorient_baseline(self) -> dict:
+        """Adopt the current reorient frame as the guard baseline for every hour.
+
+        Explicit, user-confirmed action from the /reorient page: once the mount
+        has been moved to a new (intentional) framing, the old baselines are no
+        longer the reference. Every existing hourly baseline plus the current
+        hour is overwritten with the latest reorient frame, so the guard does
+        not report the old framing as "moved" from another hour's baseline;
+        each hour's baseline then refreshes to its own lighting as the day
+        goes on. Only allowed while reorient mode is active.
+        """
+        now = time.time()
+        with self.lock:
+            active = now < self._reorient_until
+        if not active:
+            return {
+                "adopted": False,
+                "reason": "reorient mode is not active",
+                **self.reorient_snapshot(),
+            }
+        try:
+            data = self.guard_reorient_latest_path.read_bytes()
+        except OSError:
+            return {
+                "adopted": False,
+                "reason": "no live frame captured yet",
+                **self.reorient_snapshot(),
+            }
+        c = self.config
+        try:
+            decode_image(data, c.guard_frame_width, c.guard_frame_height)
+        except Exception:  # noqa: BLE001 - refuse to seed a corrupt baseline
+            return {
+                "adopted": False,
+                "reason": "live frame could not be decoded",
+                **self.reorient_snapshot(),
+            }
+        hour = local_hour(now, c.display_tz)
+        hours = sorted(set(self._guard_baselines()) | {hour})
+        adopted_at = iso_ms(now)
+        try:
+            self.guard_baselines_dir.mkdir(parents=True, exist_ok=True)
+            for h in hours:
+                path = self.guard_baselines_dir / f"{h:02d}.jpg"
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_bytes(data)
+                tmp.replace(path)
+        except OSError as exc:
+            log.warning("adopting reorient baseline failed: %s", exc)
+            return {
+                "adopted": False,
+                "reason": f"could not write baseline: {exc}",
+                **self.reorient_snapshot(),
+            }
+        with self.lock:
+            self._reorient_ref_img = None
+            self._guard_info.update(
+                state="ok",
+                drift_px=0.0,
+                checked_at=adopted_at,
+                landmark=None,
+                landmarks={},
+                baseline_hour=hour,
+                baseline_at=adopted_at,
+                baselines=len(hours),
+            )
+            self._guard_prev_state = "ok"
+        log.info(
+            "guard baseline adopted from reorient frame: hours=%s",
+            ",".join(f"{h:02d}" for h in hours),
+        )
+        return {
+            "adopted": True,
+            "adopted_at": adopted_at,
+            "hours": hours,
+            **self.reorient_snapshot(),
+        }
+
     def reorient_baseline(self, wall: float | None = None) -> tuple[Path | None, int | None]:
         """The baseline JPEG the guard would compare against right now."""
         now = time.time() if wall is None else wall

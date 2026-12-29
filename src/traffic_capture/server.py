@@ -110,6 +110,12 @@ REORIENT_PAGE_CSS = """
 button.reo-cta{-webkit-appearance:none;appearance:none}
 .reo-cta:hover{background:rgba(248,113,113,.32);text-decoration:none}
 .guard-link{white-space:nowrap;margin-left:4px}
+.reo-adopt{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;padding:12px 14px;margin-bottom:12px}
+.reo-adopt p{margin:0;font-size:13px;color:var(--ink-dim);flex:1 1 260px}
+.reo-adopt-confirm{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
+.reo-adopt-confirm[hidden],.reo-adopt [hidden]{display:none}
+.reo-adopt .btn.reo-cta{margin:0;min-height:var(--tap);font-size:13px;padding:0 14px;box-shadow:none}
+.reo-adopt-result{flex:1 0 100%;margin:0;font-size:13px;color:var(--ok)}
 """
 
 # Self-contained client for /reorient (no build step, same-origin fetches only).
@@ -132,6 +138,12 @@ REORIENT_PAGE_SCRIPT = r"""
   var viewMode = document.getElementById('view-mode');
   var blendBox = document.getElementById('blend-box');
   var finishBtn = document.getElementById('finish');
+  var adoptBtn = document.getElementById('adopt');
+  var adoptConfirm = document.getElementById('adopt-confirm');
+  var adoptYes = document.getElementById('adopt-yes');
+  var adoptNo = document.getElementById('adopt-no');
+  var adoptMsg = document.getElementById('adopt-result');
+  var baseBust = 0;
 
   var state = null;
   var baseImg = new Image();
@@ -515,7 +527,8 @@ REORIENT_PAGE_SCRIPT = r"""
           }
           draw();
         };
-        b.src = baselineUrl + '?h=' + encodeURIComponent(s.baseline_hour);
+        b.src = baselineUrl + '?h=' + encodeURIComponent(s.baseline_hour) +
+          (baseBust ? '&t=' + baseBust : '');
       }
       if (s.current_available) {
         var im = new Image();
@@ -569,6 +582,43 @@ REORIENT_PAGE_SCRIPT = r"""
     });
   }
   finishBtn.addEventListener('click', finish);
+  adoptBtn.addEventListener('click', function () {
+    adoptConfirm.hidden = false;
+    adoptBtn.hidden = true;
+    adoptMsg.textContent = '';
+  });
+  adoptNo.addEventListener('click', function () {
+    adoptConfirm.hidden = true;
+    adoptBtn.hidden = false;
+  });
+  adoptYes.addEventListener('click', function () {
+    if (adoptYes.disabled) return;
+    adoptYes.disabled = true;
+    fetch('/reorient/adopt', {method: 'POST'})
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        adoptYes.disabled = false;
+        adoptConfirm.hidden = true;
+        adoptBtn.hidden = false;
+        if (s.adopted) {
+          var n = (s.hours || []).length;
+          adoptMsg.textContent = 'Adopted the current view as the guard baseline (' + n +
+            ' hour baseline' + (n === 1 ? '' : 's') + ').';
+          // Baseline files were replaced in place: force the overlay to refetch.
+          baseBust = Date.now();
+          loadedBaseHour = null;
+          baseReady = false;
+          renderStatus(s);
+          refreshStatus();
+        } else {
+          adoptMsg.textContent = 'Could not adopt baseline: ' + (s.reason || 'unknown error') + '.';
+        }
+      })
+      .catch(function () {
+        adoptYes.disabled = false;
+        adoptMsg.textContent = 'Could not adopt baseline (request failed).';
+      });
+  });
   window.addEventListener('pagehide', stopMode);
 
   fetch('/reorient/start', {method: 'POST'})
@@ -639,6 +689,16 @@ def render_reorient_page(snap: dict) -> str:
 </span>
 <label class="reo-toggle"><input id="marks" type="checkbox" checked> landmarks</label>
 </div>
+</div>
+<div class="card reo-adopt">
+<p>Once the camera is where you want it (even if the guard can't certify a match at night), you can make the current view the new baseline for every hour.</p>
+<button class="btn" type="button" id="adopt">Adopt current framing</button>
+<span class="reo-adopt-confirm" id="adopt-confirm" hidden>
+<span>Replace all saved baselines with the current view?</span>
+<button class="btn reo-cta" type="button" id="adopt-yes">Replace baselines</button>
+<button class="btn" type="button" id="adopt-no">Cancel</button>
+</span>
+<p class="reo-adopt-result" id="adopt-result" role="status"></p>
 </div>
 <p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Wireframe shows the baseline's edges in amber over the live frame (brightened and thresholded so it stays readable at night); cyan marks the baseline landmark position, green/red marks a trusted match, and a dashed amber ring with a <code>~</code> offset is a low-confidence tentative match to steer by after dark. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
 <p class="hint" id="mode-status"></p>
@@ -1226,6 +1286,8 @@ class _Handler(BaseHTTPRequestHandler):
             payload = rec.start_reorient()
         elif path == "/reorient/stop":
             payload = rec.stop_reorient()
+        elif path == "/reorient/adopt":
+            payload = rec.adopt_reorient_baseline()
         else:
             self._send(404, "text/plain", b"not found\n")
             return

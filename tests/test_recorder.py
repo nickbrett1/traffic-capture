@@ -1048,6 +1048,111 @@ def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
         server.server_close()
 
 
+def test_reorient_adopt_baseline(tmp_path, monkeypatch):
+    """Adopting the current framing replaces every hour's guard baseline."""
+    import httpx
+
+    monkeypatch.setattr("traffic_capture.recorder.REORIENT_INTERVAL_SECONDS", 0.2)
+    frames = _JpegFrames(_guard_jpeg())
+    server, port = _start_mjpeg_server(frames)
+    config = Config(
+        source_url=f"http://127.0.0.1:{port}",
+        output_dir=str(tmp_path / "out"),
+        segment_seconds=60,
+        min_free_gb=0.001,
+        stall_timeout_seconds=2.0,
+        reconnect_backoff_seconds=0.2,
+        ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
+        guard_enabled=True,
+        guard_interval_seconds=60.0,
+        guard_tolerance_px=8.0,
+        guard_frame_width=1920,
+        guard_frame_height=1080,
+        guard_frame_quality=80,
+        ntfy_url="http://127.0.0.1:1",
+        ntfy_topic="test-topic",
+    )
+    rec = Recorder(config)
+    rec.start()
+    httpd = make_server("127.0.0.1", 0, rec)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    out = tmp_path / "out"
+    try:
+        # Bootstrap the original baseline framing.
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            g = rec.snapshot()["guard"]
+            if g["state"] == "ok" and g["baseline_at"]:
+                break
+            time.sleep(0.1)
+        assert rec.snapshot()["guard"]["state"] == "ok"
+        baselines_dir = out / "guard" / "baselines"
+        old = {p.name: p.read_bytes() for p in baselines_dir.glob("*.jpg")}
+        assert old
+
+        # Not in reorient mode: adopting is refused.
+        r = httpx.post(base + "/reorient/adopt")
+        assert r.status_code == 200
+        assert r.json()["adopted"] is False
+
+        # Deliberately re-aim the camera: the guard now sees a 25 px move.
+        frames.jpeg = _guard_jpeg(shift_x=25, shift_y=-10)
+        httpx.post(base + "/reorient/start")
+        page = httpx.get(base + "/reorient")
+        assert 'id="adopt"' in page.text and 'id="adopt-confirm"' in page.text
+        deadline = time.time() + 8
+        status = {}
+        while time.time() < deadline:
+            status = httpx.get(base + "/reorient/status.json").json()
+            if status.get("state") == "moved" and status.get("current_available"):
+                break
+            time.sleep(0.1)
+        assert status["state"] == "moved"
+
+        r = httpx.post(base + "/reorient/adopt")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["adopted"] is True
+        hours = body["hours"]
+        assert hours and all(0 <= h <= 23 for h in hours)
+        # Every hour file now holds one copy of the new-framing live frame.
+        new = {p.name: p.read_bytes() for p in baselines_dir.glob("*.jpg")}
+        assert set(new) == {f"{h:02d}.jpg" for h in hours}
+        assert len(set(new.values())) == 1
+        for name, data in new.items():
+            if name in old:
+                assert data != old[name]
+        assert rec.snapshot()["guard"]["state"] == "ok"
+
+        # Reorient feedback now compares the live frame against itself: ok, ~0 px.
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            status = httpx.get(base + "/reorient/status.json").json()
+            if status.get("state") == "ok" and status.get("drift_px") is not None:
+                break
+            time.sleep(0.1)
+        assert status["state"] == "ok"
+        assert status["drift_px"] <= 2.0
+
+        # Leaving reorient mode keeps the new framing: the guard stays ok.
+        httpx.post(base + "/reorient/stop")
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            g = rec.snapshot()["guard"]
+            if g["state"] == "ok" and g["checked_at"] != status["checked_at"]:
+                break
+            time.sleep(0.1)
+        assert rec.snapshot()["guard"]["state"] == "ok"
+        assert list((out / "guard" / "trips").glob("*.jpg")) == []
+    finally:
+        httpd.shutdown()
+        rec.stop()
+        frames.running = False
+        server.shutdown()
+        server.server_close()
+
+
 def test_build_footer_formats_short_id_and_utc_time():
     from traffic_capture.server import _build_footer
 

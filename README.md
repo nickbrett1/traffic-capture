@@ -75,18 +75,25 @@ on ryzen and writes to `/datasets/highway-traffic`:
   prune sweep.
 - **Reorient mode** (`/reorient`, linked from the status page and shown as a banner
   while the camera is `moved`): a live alignment view for nudging the mount back. It
-  overlays the nearest-hour baseline's edges (amber wireframe, Sobel) on the dimmed
-  live guard frame by default, with a Blend/baseline-to-live slider and Live-only
-  mode in the View selector, and overlays each landmark's expected vs matched
-  position with per-landmark `dx`/`dy` offsets and a plain-language pan/tilt hint. The recorder matches about every
+  overlays the nearest-hour baseline's edges (amber wireframe, Sobel, threshold
+  adapted to the frame's own gradient distribution) on the contrast-lifted live
+  guard frame by default, with a Blend/baseline-to-live slider and Live-only mode
+  in the View selector, and overlays each landmark's expected vs matched position
+  with per-landmark `dx`/`dy` offsets and a plain-language pan/tilt hint. At night
+  a low-confidence but unambiguous match is shown as a dashed amber *tentative*
+  marker with its offset and used for the hint. The recorder matches about every
   1.5 s while the page is open and updates `/reorient/status.json` plus
   `guard/reorient/latest.jpg`. Reorient checks are read-only: they never write
-  baselines, trip evidence, or alerts. The mode stops on **Done**, when the page is
-  left, or after 15 minutes, and an immediate normal guard check then refreshes
-  `/status` (and the `camera back in place` alert on transition). Endpoints:
-  `POST /reorient/start|stop`, `GET /reorient`, `/reorient/status.json`,
-  `/reorient/current.jpg`, `/reorient/baseline.jpg`. The `guard/reorient/` frame is
-  the only extra file written while the mode is active.
+  baselines, trip evidence, or alerts — except the explicit **Adopt current
+  framing** action (`POST /reorient/adopt`), which replaces every hourly baseline
+  with the latest reorient frame when the user confirms a new intentional framing
+  (useful at night when the matcher cannot certify `ok`). The mode stops on
+  **Done**, when the page is left, or after 15 minutes, and an immediate normal
+  guard check then refreshes `/status` (and the `camera back in place` alert on
+  transition). Endpoints: `POST /reorient/start|stop|adopt`, `GET /reorient`,
+  `/reorient/status.json`, `/reorient/current.jpg`, `/reorient/baseline.jpg`. The
+  `guard/reorient/` frame is the only extra file written while the mode is active
+  (unless a baseline is adopted).
 - **HTTP**: `/healthz` (200/503; includes a `guard` object, never 503 for a moved camera),
   `/retention.json` (flat retention-progress payload for dashboard widgets, e.g. a
   gethomepage `customapi` tile: `days`, `percent`, `segments`, `dataset_bytes`,
