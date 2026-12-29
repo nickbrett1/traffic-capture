@@ -83,6 +83,339 @@ footer{padding-top:4px}
 @media (max-width:600px){.stats th{display:block;width:auto;padding:8px 12px 0}.stats td{display:block;padding:0 12px 8px}}
 """
 
+# Additional rules for the /reorient camera page; STATUS_PAGE_CSS is prepended.
+REORIENT_PAGE_CSS = """
+.reo-head{padding:12px 14px;margin-bottom:12px}
+.reo-readout{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px}
+.reo-drift{font-size:22px;font-weight:700;letter-spacing:-.02em;color:var(--ink-strong);font-variant-numeric:tabular-nums}
+.reo-drift.ok{color:var(--ok)}
+.reo-drift.bad{color:var(--bad)}
+.reo-hint{margin:8px 0 0;font-size:13px;color:var(--ink-dim);min-height:1.4em}
+.reo-stage{padding:10px;margin-bottom:12px}
+.reo-canvas-wrap{position:relative}
+.reo-canvas-wrap canvas{display:block;width:100%;height:auto;border-radius:var(--radius-sm);border:1px solid var(--line);background:#000}
+.reo-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--ink-muted);background:rgba(2,6,16,.55);border-radius:var(--radius-sm);padding:16px;text-align:center}
+.reo-empty[hidden]{display:none}
+.reo-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;padding:10px 4px 2px}
+.reo-blend{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-muted)}
+.reo-controls input[type=range]{flex:1 1 180px;accent-color:var(--accent)}
+.reo-toggle{display:inline-flex;align-items:center;gap:6px;color:var(--ink-dim);font-size:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--tap);padding:0 14px;border-radius:var(--radius-pill);border:1px solid var(--line-strong);background:var(--bg-raised);color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
+.btn:hover{background:var(--bg-hover);text-decoration:none}
+.btn.primary{border-color:var(--accent-line-strong);background:var(--accent-soft);color:var(--accent)}
+.reo-cta{display:block;padding:10px 14px;margin:12px 0 0;border-color:var(--bad-bg);background:var(--bad-bg);border-radius:var(--radius);color:var(--ink);font-weight:600}
+.reo-cta:hover{text-decoration:none;background:var(--bg-hover)}
+.guard-link{white-space:nowrap;font-weight:600}
+"""
+
+# Self-contained client for /reorient (no build step, same-origin fetches only).
+REORIENT_PAGE_SCRIPT = r"""
+(function () {
+  var statusUrl = '/reorient/status.json';
+  var currentUrl = '/reorient/current.jpg';
+  var baselineUrl = '/reorient/baseline.jpg';
+  var canvas = document.getElementById('view');
+  var ctx = canvas.getContext('2d');
+  var blend = document.getElementById('blend');
+  var blendVal = document.getElementById('blend-val');
+  var marks = document.getElementById('marks');
+  var pill = document.getElementById('state-pill');
+  var driftEl = document.getElementById('drift');
+  var metaEl = document.getElementById('meta');
+  var hintEl = document.getElementById('hint');
+  var modeEl = document.getElementById('mode-status');
+  var emptyEl = document.getElementById('empty');
+  var flipBtn = document.getElementById('flip');
+  var finishBtn = document.getElementById('finish');
+
+  var state = null;
+  var baseImg = new Image();
+  var liveImg = new Image();
+  var baseReady = false;
+  var liveReady = false;
+  var loadedBaseHour = null;
+  var pollTimer = null;
+  var stopping = false;
+
+  function fmtSigned(n) {
+    n = Math.round(n || 0);
+    return (n > 0 ? '+' : '') + n;
+  }
+
+  function drawMarks() {
+    var lms = state.landmarks || {};
+    var w = canvas.width;
+    Object.keys(lms).forEach(function (name) {
+      var m = lms[name];
+      var ex = m.expected_x, ey = m.expected_y;
+      var trusted = m.matched && !m.ambiguous;
+      var cx = trusted ? m.x : ex;
+      var cy = trusted ? m.y : ey;
+      var ok = trusted && (m.drift_px || 0) <= (state.tolerance_px || 8);
+
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 26, 0, Math.PI * 2);
+      ctx.moveTo(ex - 40, ey);
+      ctx.lineTo(ex + 40, ey);
+      ctx.moveTo(ex, ey - 40);
+      ctx.lineTo(ex, ey + 40);
+      ctx.stroke();
+
+      if (trusted) {
+        ctx.strokeStyle = ok ? '#34d399' : '#f87171';
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+        ctx.stroke();
+        if (cx !== ex || cy !== ey) {
+          var ang = Math.atan2(cy - ey, cx - ex);
+          ctx.beginPath();
+          ctx.moveTo(ex, ey);
+          ctx.lineTo(cx, cy);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(cx - 22 * Math.cos(ang - 0.4), cy - 22 * Math.sin(ang - 0.4));
+          ctx.lineTo(cx - 22 * Math.cos(ang + 0.4), cy - 22 * Math.sin(ang + 0.4));
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      var text = name + (trusted
+        ? ' ' + fmtSigned(m.dx) + ',' + fmtSigned(m.dy) + ' (' + (m.drift_px || 0).toFixed(1) + ' px)'
+        : ' untrusted');
+      ctx.font = '600 30px ui-monospace, SFMono-Regular, Menlo, monospace';
+      var tw = ctx.measureText(text).width;
+      var lx = Math.min(Math.max(ex - tw / 2, 8), w - tw - 16);
+      ctx.fillStyle = 'rgba(11,18,32,.78)';
+      ctx.fillRect(lx - 8, ey - 86, tw + 16, 42);
+      ctx.fillStyle = trusted ? (ok ? '#34d399' : '#f87171') : '#94a3b8';
+      ctx.fillText(text, lx, ey - 54);
+    });
+  }
+
+  function draw() {
+    var w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    if (baseReady) {
+      ctx.globalAlpha = 1;
+      ctx.drawImage(baseImg, 0, 0, w, h);
+    }
+    if (liveReady) {
+      ctx.globalAlpha = baseReady ? Number(blend.value) / 100 : 1;
+      ctx.drawImage(liveImg, 0, 0, w, h);
+      ctx.globalAlpha = 1;
+    }
+    if (marks.checked && state && state.landmarks) drawMarks();
+    if (!baseReady && !liveReady) {
+      emptyEl.hidden = false;
+      emptyEl.textContent = (state && state.baseline_available === false)
+        ? 'No baseline yet - the guard seeds one from the next good frame.'
+        : 'Waiting for camera frames...';
+    } else {
+      emptyEl.hidden = true;
+    }
+  }
+
+  function nudgeHint() {
+    if (!state) return '';
+    var lms = state.landmarks || {};
+    var worst = null;
+    Object.keys(lms).forEach(function (k) {
+      var m = lms[k];
+      if (!(m.matched && !m.ambiguous)) return;
+      if (!worst || (m.drift_px || 0) > (worst.drift_px || 0)) worst = m;
+    });
+    if (!worst) {
+      return 'Landmark match is untrusted right now (dark or occluded) - use the ghost overlay to line the scene up.';
+    }
+    var drift = worst.drift_px || 0;
+    var tol = state.tolerance_px || 8;
+    if (drift <= tol) {
+      if (drift <= 2) {
+        return "In tolerance (<= 2 px): the next normal guard check can refresh this hour's baseline.";
+      }
+      return 'In tolerance. Fine-tune below 2 px if you can so the next hourly check refreshes the baseline.';
+    }
+    var dx = worst.dx || 0, dy = worst.dy || 0;
+    var scene = [], moves = [];
+    if (Math.abs(dx) >= 1) {
+      scene.push(fmtSigned(dx) + ' px horizontally');
+      moves.push('pan camera ' + (dx > 0 ? 'right (moves the scene left)' : 'left (moves the scene right)'));
+    }
+    if (Math.abs(dy) >= 1) {
+      scene.push(fmtSigned(dy) + ' px vertically');
+      moves.push('tilt camera ' + (dy > 0 ? 'down (moves the scene up)' : 'up (moves the scene down)'));
+    }
+    return 'Scene is shifted ' + scene.join(', ') + ' vs baseline -> ' + moves.join(' and ') + '.';
+  }
+
+  function renderStatus(s) {
+    state = s;
+    pill.textContent = s.state || 'unknown';
+    pill.className = 'pill ' + (s.state === 'ok' ? 'ok' : s.state === 'moved' ? 'bad' : s.state === 'unmatched' ? 'warn' : '');
+    driftEl.textContent = s.drift_px == null ? '-' : Number(s.drift_px).toFixed(1) + ' px';
+    driftEl.className = 'reo-drift ' + (s.state === 'ok' ? 'ok' : s.state === 'moved' ? 'bad' : '');
+    var meta = [];
+    if (s.checked_at) {
+      try { meta.push('checked ' + new Date(s.checked_at).toLocaleTimeString()); } catch (e) {}
+    }
+    if (s.baseline_hour != null) {
+      meta.push('baseline ' + String(s.baseline_hour).padStart(2, '0') + ':00');
+    }
+    if (s.tolerance_px != null) meta.push('tolerance ' + Number(s.tolerance_px) + ' px');
+    if (s.landmark) meta.push('worst at ' + s.landmark);
+    metaEl.textContent = meta.join(' | ');
+    hintEl.textContent = nudgeHint();
+    if (!s.guard_enabled) {
+      modeEl.textContent = 'Guard is disabled, so live matching is unavailable.';
+    } else if (s.active) {
+      modeEl.textContent = 'Reorient mode active - live checks about every 1.5 s, auto-expires in ' +
+        Math.max(1, Math.ceil((s.remaining_s || 0) / 60)) + ' min.';
+    } else {
+      modeEl.textContent = 'Reorient mode inactive.';
+    }
+  }
+
+  function refreshStatus() {
+    fetch(statusUrl, {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
+      renderStatus(s);
+      if (s.width && (canvas.width !== s.width || canvas.height !== s.height)) {
+        canvas.width = s.width;
+        canvas.height = s.height;
+      }
+      if (s.baseline_available && (loadedBaseHour !== s.baseline_hour || !baseReady)) {
+        loadedBaseHour = s.baseline_hour;
+        baseReady = false;
+        var b = new Image();
+        b.onload = function () {
+          baseImg = b;
+          baseReady = true;
+          draw();
+        };
+        b.src = baselineUrl + '?h=' + encodeURIComponent(s.baseline_hour);
+      }
+      if (s.current_available) {
+        var im = new Image();
+        im.onload = function () {
+          liveImg = im;
+          liveReady = true;
+          draw();
+        };
+        im.src = currentUrl + '?t=' + Date.now();
+      }
+      draw();
+    }).catch(function () {});
+  }
+
+  function stopMode() {
+    if (stopping) return;
+    stopping = true;
+    if (pollTimer) clearInterval(pollTimer);
+    try {
+      navigator.sendBeacon('/reorient/stop');
+    } catch (e) {
+      fetch('/reorient/stop', {method: 'POST', keepalive: true}).catch(function () {});
+    }
+  }
+
+  function finish() {
+    if (pollTimer) clearInterval(pollTimer);
+    stopping = true;
+    fetch('/reorient/stop', {method: 'POST'})
+      .catch(function () {})
+      .then(function () { window.location.href = '/status'; });
+  }
+
+  blend.addEventListener('input', function () {
+    blendVal.textContent = blend.value + '% live';
+    draw();
+  });
+  marks.addEventListener('change', draw);
+  flipBtn.addEventListener('click', function () {
+    var liveOnly = Number(blend.value) === 100;
+    blend.value = liveOnly ? 50 : 100;
+    blendVal.textContent = blend.value + '% live';
+    flipBtn.textContent = liveOnly ? 'Show live only' : 'Blend 50/50';
+    draw();
+  });
+  finishBtn.addEventListener('click', finish);
+  window.addEventListener('pagehide', stopMode);
+
+  fetch('/reorient/start', {method: 'POST'})
+    .then(function (r) { return r.json(); })
+    .then(function (s) {
+      renderStatus(s);
+      refreshStatus();
+      pollTimer = setInterval(refreshStatus, 1000);
+    })
+    .catch(function () {
+      hintEl.textContent = 'Could not start reorient mode.';
+    });
+})();
+"""
+
+
+def render_reorient_page(snap: dict) -> str:
+    """Live camera-reorientation page: baseline/live overlay + drift feedback."""
+    g_state = snap.get("state") or "unknown"
+    pill_cls = {"ok": "ok", "moved": "bad", "unmatched": "warn"}.get(g_state, "")
+    drift = snap.get("drift_px")
+    drift_text = "-" if drift is None else f"{drift:.1f} px"
+    drift_cls = {"ok": "ok", "moved": "bad"}.get(g_state, "")
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>traffic-capture - reorient camera</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b1220">
+<style>{STATUS_PAGE_CSS}{REORIENT_PAGE_CSS}</style>
+</head>
+<body>
+<header class="topbar">
+<div class="wrap bar">
+<span class="wordmark">traffic-capture <span class="muted">- reorient camera</span></span>
+<button class="btn primary" type="button" id="finish">Done</button>
+</div>
+</header>
+<main class="wrap">
+<div class="card reo-head">
+<div class="reo-readout">
+<span class="pill {pill_cls}" id="state-pill">{_esc(g_state)}</span>
+<span class="reo-drift {drift_cls}" id="drift">{_esc(drift_text)}</span>
+<span class="hint" id="meta"></span>
+</div>
+<p class="reo-hint" id="hint">Starting reorient mode...</p>
+</div>
+<div class="card still reo-stage">
+<div class="reo-canvas-wrap">
+<canvas id="view" width="1920" height="1080" aria-label="Baseline and live camera overlay"></canvas>
+<div class="reo-empty" id="empty" hidden>Waiting for camera frames...</div>
+</div>
+<div class="reo-controls">
+<span class="reo-blend">Baseline</span>
+<input id="blend" type="range" min="0" max="100" value="50" aria-label="Baseline to live blend">
+<span class="reo-blend">Live</span>
+<span class="hint" id="blend-val">50% live</span>
+<label class="reo-toggle"><input id="marks" type="checkbox" checked> landmarks</label>
+<button class="btn" type="button" id="flip">Show live only</button>
+</div>
+</div>
+<p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Cyan marks the baseline landmark position; green/red marks where it matched live. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
+<p class="hint" id="mode-status"></p>
+</main>
+<script>{REORIENT_PAGE_SCRIPT}</script>
+</body>
+</html>
+"""
+
 
 def _esc(value: object) -> str:
     return html.escape("" if value is None else str(value))
@@ -355,7 +688,8 @@ def render_status_page(snap: dict) -> str:
         (
             "Camera position guard",
             f'<span class="pill {g_cls}">{_esc(g_state)}</span> '
-            f'<span class="hint">{_esc(g_text)}</span>',
+            f'<span class="hint">{_esc(g_text)}</span> '
+            '<a class="guard-link" href="/reorient">Reorient camera &#8594;</a>',
         ),
         (
             "Config",
@@ -376,6 +710,12 @@ def render_status_page(snap: dict) -> str:
         "</button>"
         if snap.get("latest_frame_path")
         else '<p class="empty">No guard frame captured yet.</p>'
+    )
+    guard_cta = (
+        '<a class="reo-cta" href="/reorient">Camera moved - open reorient mode '
+        "to nudge it back &#8594;</a>"
+        if g_state == "moved"
+        else ""
     )
     stream_img = (
         '<button class="zoom" type="button" data-shot="stream" '
@@ -412,6 +752,7 @@ def render_status_page(snap: dict) -> str:
 </header>
 <main class="wrap">
 {_retention_hero(snap)}
+{guard_cta}
 <p class="lede" style="margin-top:16px">Highway traffic recorder</p>
 <h2 class="section-title">Latest traffic stream <span class="quiet" style="text-transform:none;letter-spacing:0">— taken {_esc(stream_taken or "n/a")}</span></h2>
 <div class="card still">
@@ -571,6 +912,21 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/latest-stream.jpg":
             self._serve_latest("latest_stream_path")
             return
+        if path == "/reorient":
+            body = render_reorient_page(rec.reorient_snapshot()).encode("utf-8")
+            self._send(200, "text/html; charset=utf-8", body)
+            return
+        if path == "/reorient/status.json":
+            payload = json.dumps(rec.reorient_snapshot()).encode("utf-8")
+            self._send(200, "application/json", payload)
+            return
+        if path == "/reorient/current.jpg":
+            self._serve_path(rec.guard_reorient_latest_path)
+            return
+        if path == "/reorient/baseline.jpg":
+            base_path, _ = rec.reorient_baseline()
+            self._serve_path(base_path)
+            return
         if path == "/manifest.webmanifest":
             self._send(
                 200,
@@ -595,7 +951,11 @@ class _Handler(BaseHTTPRequestHandler):
         rec = self.recorder
         snap = rec.snapshot()
         image_path = snap.get(key)
-        if not image_path:
+        self._serve_path(Path(image_path) if image_path else None)
+
+    def _serve_path(self, image_path: Path | None) -> None:
+        rec = self.recorder
+        if image_path is None:
             self._send(404, "text/plain", b"no frame yet\n")
             return
         try:
@@ -611,6 +971,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, "text/plain", b"no frame yet\n")
             return
         self._send(200, "image/jpeg", data)
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = self._path()
+        rec = self.recorder
+        if path == "/reorient/start":
+            payload = rec.start_reorient()
+        elif path == "/reorient/stop":
+            payload = rec.stop_reorient()
+        else:
+            self._send(404, "text/plain", b"not found\n")
+            return
+        self._send(200, "application/json", json.dumps(payload).encode("utf-8"))
 
     def log_message(self, fmt: str, *args) -> None:
         """Quiet the default one-line-per-request stderr logging."""

@@ -909,3 +909,128 @@ def test_disk_low_stop_alerts_once(tmp_path):
     finally:
         ntfy.shutdown()
         ntfy.server_close()
+
+
+def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
+    """Reorient mode gives live drift/offset feedback without trips or alerts."""
+    import httpx
+
+    monkeypatch.setattr("traffic_capture.recorder.REORIENT_INTERVAL_SECONDS", 0.2)
+    frames = _JpegFrames(_guard_jpeg())
+    server, port = _start_mjpeg_server(frames)
+    config = Config(
+        source_url=f"http://127.0.0.1:{port}",
+        output_dir=str(tmp_path / "out"),
+        segment_seconds=60,
+        min_free_gb=0.001,
+        stall_timeout_seconds=2.0,
+        reconnect_backoff_seconds=0.2,
+        ffmpeg_bin=_write_fake_ffmpeg(tmp_path),
+        guard_enabled=True,
+        guard_interval_seconds=60.0,
+        guard_tolerance_px=8.0,
+        guard_frame_width=1920,
+        guard_frame_height=1080,
+        guard_frame_quality=80,
+        ntfy_url="http://127.0.0.1:1",
+        ntfy_topic="test-topic",
+    )
+    rec = Recorder(config)
+    rec.start()
+    httpd = make_server("127.0.0.1", 0, rec)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        # Bootstrap baseline from the initial (correctly aimed) frame.
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            g = rec.snapshot()["guard"]
+            if g["state"] == "ok" and g["baseline_at"]:
+                break
+            time.sleep(0.1)
+        assert rec.snapshot()["guard"]["state"] == "ok"
+        out = tmp_path / "out"
+        baselines = sorted((out / "guard" / "baselines").glob("*.jpg"))
+        assert len(baselines) == 1
+
+        # Status page links into the mode.
+        st = httpx.get(base + "/status")
+        assert 'href="/reorient"' in st.text
+
+        # Enter reorient mode via the UI's POST.
+        r = httpx.post(base + "/reorient/start")
+        assert r.status_code == 200
+        assert r.json()["active"] is True
+
+        # Page and static/JPEG endpoints exist.
+        page = httpx.get(base + "/reorient")
+        assert page.status_code == 200
+        assert "text/html" in page.headers["content-type"]
+        assert "reorient" in page.text.lower()
+        assert 'id="view"' in page.text and 'id="blend"' in page.text
+        assert "landmarks" in page.text
+        bimg = httpx.get(base + "/reorient/baseline.jpg")
+        assert bimg.status_code == 200
+        assert bimg.headers["content-type"] == "image/jpeg"
+
+        # Nudge the camera: live status reports per-landmark offset within ~1 s.
+        frames.jpeg = _guard_jpeg(shift_x=12, shift_y=5)
+        deadline = time.time() + 8
+        status = {}
+        while time.time() < deadline:
+            rj = httpx.get(base + "/reorient/status.json")
+            status = rj.json()
+            if status.get("state") == "moved" and status.get("landmarks"):
+                break
+            time.sleep(0.1)
+        assert status["active"] is True
+        assert status["state"] == "moved"
+        assert status["drift_px"] > 8.0
+        assert status["baseline_available"] is True
+        assert status["current_available"] is True
+        lms = status["landmarks"]
+        assert set(lms) == {"R2", "L1"}
+        for m in lms.values():
+            assert "expected_x" in m and "expected_y" in m
+            assert "dx" in m and "dy" in m
+        worst = lms[status["landmark"]]
+        assert abs(worst["dx"] - 12) <= 2
+        assert abs(worst["dy"] - 5) <= 2
+        cimg = httpx.get(base + "/reorient/current.jpg")
+        assert cimg.status_code == 200
+        assert cimg.headers["content-type"] == "image/jpeg"
+
+        # Reorient checks are read-only: no evidence stills, no baseline writes.
+        assert list((out / "guard" / "trips").glob("*.jpg")) == []
+        assert sorted((out / "guard" / "baselines").glob("*.jpg")) == baselines
+
+        # Nudge it back: live feedback returns to ok without a normal hourly check.
+        frames.jpeg = _guard_jpeg()
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            status = httpx.get(base + "/reorient/status.json").json()
+            if status.get("state") == "ok" and status.get("drift_px", 99) <= 8.0:
+                break
+            time.sleep(0.1)
+        assert status["state"] == "ok"
+        assert status["drift_px"] <= 8.0
+
+        # Leaving reorient mode schedules an immediate normal guard check.
+        stop = httpx.post(base + "/reorient/stop")
+        assert stop.status_code == 200
+        assert stop.json()["active"] is False
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            g = rec.snapshot()["guard"]
+            if g["state"] == "ok" and g["checked_at"] and g["checked_at"] != status["checked_at"]:
+                break
+            time.sleep(0.1)
+        assert rec.snapshot()["guard"]["state"] == "ok"
+        assert list((out / "guard" / "trips").glob("*.jpg")) == []
+        assert httpx.post(base + "/nope").status_code == 404
+    finally:
+        httpd.shutdown()
+        rec.stop()
+        frames.running = False
+        server.shutdown()
+        server.server_close()

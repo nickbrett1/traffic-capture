@@ -38,6 +38,7 @@ from .guard import (
     FULL_FRAME_SIZE,
     check_frame,
     decode_image,
+    landmarks_for,
     save_jpeg,
     to_gray,
     write_evidence,
@@ -49,6 +50,14 @@ log = logging.getLogger("traffic_capture.recorder")
 # Refresh the current hour's baseline only on a healthy check with tiny drift,
 # so a slow camera walk cannot be absorbed into the baseline.
 BASELINE_REFRESH_MAX_DRIFT_PX = 2.0
+
+# UI "reorient camera" mode: while active, match the live frame against the
+# baseline every couple of seconds and expose the per-landmark offsets so the
+# user gets immediate feedback while nudging the mount. It never writes
+# baselines, trip evidence, or alerts. The mode auto-expires so a forgotten tab
+# cannot keep the matcher running forever.
+REORIENT_INTERVAL_SECONDS = 1.5
+REORIENT_TTL_SECONDS = 15 * 60.0
 
 
 def utc_from_epoch(ts: float) -> datetime:
@@ -170,6 +179,11 @@ class Recorder:
         self._guard_prev_state = "unknown"
         self._guard_last_alert_wall = 0.0
         self._guard_executor: ThreadPoolExecutor | None = None
+        # Reorient-mode state (see start_reorient / _run_reorient_check).
+        self._reorient_until = 0.0
+        self._reorient_next_check_wall = 0.0
+        self._reorient_last: dict | None = None
+        self._reorient_ref_img: tuple[str, float, Image.Image] | None = None
         self._stream_busy = False
         self._stream_next_wall = 0.0
         self._stream_executor: ThreadPoolExecutor | None = None
@@ -184,6 +198,8 @@ class Recorder:
         self.guard_trips_dir = self.guard_dir / "trips"
         self.guard_baselines_dir = self.guard_dir / "baselines"
         self.guard_latest_path = self.guard_dir / "latest.jpg"
+        self.guard_reorient_dir = self.guard_dir / "reorient"
+        self.guard_reorient_latest_path = self.guard_reorient_dir / "latest.jpg"
         self.stream_dir = Path(config.output_dir) / "stream"
         self.stream_latest_path = self.stream_dir / "latest.jpg"
 
@@ -194,6 +210,7 @@ class Recorder:
         self.guard_dir.mkdir(parents=True, exist_ok=True)
         self.guard_trips_dir.mkdir(parents=True, exist_ok=True)
         self.guard_baselines_dir.mkdir(parents=True, exist_ok=True)
+        self.guard_reorient_dir.mkdir(parents=True, exist_ok=True)
         self.stream_dir.mkdir(parents=True, exist_ok=True)
         self._seed_from_disk()
         if self.config.guard_enabled:
@@ -907,20 +924,170 @@ class Recorder:
     # ---- camera-position guard ----------------------------------------
 
     def _maybe_schedule_guard(self, jpeg: bytes, wall: float) -> None:
-        """Hand a copy of this frame to the guard worker, never overlapping."""
+        """Hand a copy of this frame to the guard worker, never overlapping.
+
+        While reorient mode is active, run the lightweight read-only match at
+        REORIENT_INTERVAL_SECONDS instead of the hourly guard check; the hourly
+        schedule stays untouched and resumes when the mode ends.
+        """
         if not self.config.guard_enabled:
             return
         ex = self._guard_executor
         if ex is None:
             return
+        reorient = False
         with self.lock:
-            if self._guard_busy or wall < self._guard_next_check_wall:
-                return
-            self._guard_busy = True
-            self._guard_next_check_wall = wall + self.config.guard_interval_seconds
+            reorient = wall < self._reorient_until
+            if reorient:
+                if self._guard_busy or wall < self._reorient_next_check_wall:
+                    return
+                self._guard_busy = True
+                self._reorient_next_check_wall = wall + REORIENT_INTERVAL_SECONDS
+            else:
+                if self._guard_busy or wall < self._guard_next_check_wall:
+                    return
+                self._guard_busy = True
+                self._guard_next_check_wall = wall + self.config.guard_interval_seconds
         try:
-            ex.submit(self._run_guard_check, jpeg, wall)
+            if reorient:
+                ex.submit(self._run_reorient_check, jpeg, wall)
+            else:
+                ex.submit(self._run_guard_check, jpeg, wall)
         except RuntimeError:
+            with self.lock:
+                self._guard_busy = False
+
+    # ---- reorient camera mode (UI) ------------------------------------
+
+    def start_reorient(self, ttl_seconds: float = REORIENT_TTL_SECONDS) -> dict:
+        """Turn on live reorient feedback for `ttl_seconds` (auto-expires)."""
+        now = time.time()
+        with self.lock:
+            self._reorient_until = now + max(1.0, ttl_seconds)
+            self._reorient_next_check_wall = 0.0
+        log.info("reorient mode started (ttl %.0fs)", ttl_seconds)
+        return self.reorient_snapshot()
+
+    def stop_reorient(self) -> dict:
+        """Leave reorient mode and let the normal guard check run immediately."""
+        with self.lock:
+            was_active = time.time() < self._reorient_until
+            self._reorient_until = 0.0
+            self._reorient_next_check_wall = 0.0
+            # Run a normal guard check on the next frame so /status and alerts
+            # reflect where the camera ended up.
+            self._guard_next_check_wall = 0.0
+        if was_active:
+            log.info("reorient mode stopped")
+        return self.reorient_snapshot()
+
+    def reorient_baseline(self, wall: float | None = None) -> tuple[Path | None, int | None]:
+        """The baseline JPEG the guard would compare against right now."""
+        now = time.time() if wall is None else wall
+        baselines = self._guard_baselines()
+        hour = select_baseline_hour(
+            local_hour(now, self.config.display_tz), sorted(baselines)
+        )
+        if hour is None:
+            return None, None
+        return baselines[hour], hour
+
+    def reorient_snapshot(self) -> dict:
+        now = time.time()
+        with self.lock:
+            active = now < self._reorient_until
+            remaining = max(0.0, self._reorient_until - now)
+            last = dict(self._reorient_last) if self._reorient_last else {}
+            has_frame = self.guard_reorient_latest_path.exists()
+        base_path, ref_hour = self.reorient_baseline(now)
+        return {
+            "active": active,
+            "remaining_s": round(remaining, 1),
+            "guard_enabled": self.config.guard_enabled,
+            "tolerance_px": self.config.guard_tolerance_px,
+            "width": self.config.guard_frame_width,
+            "height": self.config.guard_frame_height,
+            "baseline_hour": last.get("baseline_hour", ref_hour),
+            "baseline_at": last.get("baseline_at"),
+            "baseline_available": base_path is not None,
+            "current_available": has_frame,
+            "checked_at": last.get("checked_at"),
+            "state": last.get("state", "unknown"),
+            "drift_px": last.get("drift_px"),
+            "landmark": last.get("landmark"),
+            "landmarks": dict(last.get("landmarks") or {}),
+        }
+
+    def _write_reorient_latest(self, img) -> None:
+        try:
+            self.guard_reorient_dir.mkdir(parents=True, exist_ok=True)
+            save_jpeg(
+                img,
+                self.guard_reorient_latest_path,
+                quality=self.config.guard_frame_quality,
+            )
+        except OSError as exc:
+            log.warning("reorient frame write failed: %s", exc)
+
+    def _reorient_ref(self, path: Path, w: int, h: int):
+        """Decode (and cache) the baseline image used by reorient checks."""
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        with self.lock:
+            cached = self._reorient_ref_img
+        if cached and cached[0] == str(path) and cached[1] == mtime:
+            return cached[2]
+        img = decode_image(path.read_bytes(), w, h)
+        with self.lock:
+            self._reorient_ref_img = (str(path), mtime, img)
+        return img
+
+    def _run_reorient_check(self, jpeg: bytes, wall: float) -> None:
+        """Read-only live match for reorient mode: no baselines/trips/alerts."""
+        try:
+            c = self.config
+            w, h = c.guard_frame_width, c.guard_frame_height
+            img = decode_image(jpeg, w, h)
+            ref_path, ref_hour = self.reorient_baseline(wall)
+            if ref_path is None:
+                result = {
+                    "state": "unknown",
+                    "drift_px": None,
+                    "landmark": None,
+                    "landmarks": {},
+                }
+                ref_at = None
+            else:
+                ref_img = self._reorient_ref(ref_path, w, h)
+                result = check_frame(
+                    to_gray(ref_img), to_gray(img), w, h, c.guard_tolerance_px
+                )
+                try:
+                    ref_at = iso_ms(ref_path.stat().st_mtime)
+                except OSError:
+                    ref_at = None
+            self._write_reorient_latest(img)
+            now = time.time()
+            expected = landmarks_for(w, h)
+            per = {}
+            for name, m in (result.get("landmarks") or {}).items():
+                cx, cy = expected.get(name, (0.0, 0.0))
+                per[name] = {**m, "expected_x": round(cx, 1), "expected_y": round(cy, 1)}
+            with self.lock:
+                self._reorient_last = {
+                    "checked_at": iso_ms(now),
+                    "state": result["state"],
+                    "drift_px": result["drift_px"],
+                    "landmark": result["landmark"],
+                    "landmarks": per,
+                    "baseline_hour": ref_hour,
+                    "baseline_at": ref_at,
+                }
+        except Exception as exc:  # noqa: BLE001 - live feedback must never break recording
+            log.warning("reorient check failed: %s", exc)
+        finally:
             with self.lock:
                 self._guard_busy = False
 
