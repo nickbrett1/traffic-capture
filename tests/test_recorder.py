@@ -976,6 +976,10 @@ def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
         assert "reorient" in page.text.lower()
         assert 'id="view"' in page.text and 'id="blend"' in page.text
         assert "landmarks" in page.text
+        # Night-time helpers: contrast-lifted live frame + adaptive wireframe
+        # threshold + tentative low-confidence landmark guidance.
+        assert "liftCanvas" in page.text
+        assert "tentative" in page.text
         assert "build dev" in page.text
         bimg = httpx.get(base + "/reorient/baseline.jpg")
         assert bimg.status_code == 200

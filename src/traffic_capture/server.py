@@ -137,6 +137,8 @@ REORIENT_PAGE_SCRIPT = r"""
   var baseImg = new Image();
   var liveImg = new Image();
   var edgeCanvas = null;
+  var liveLift = null;
+  var liveLiftSrc = null;
   var baseReady = false;
   var liveReady = false;
   var loadedBaseHour = null;
@@ -148,8 +150,60 @@ REORIENT_PAGE_SCRIPT = r"""
     return (n > 0 ? '+' : '') + n;
   }
 
+  // Night frames are dark and low-contrast: stretch each frame's luminance
+  // between its own 1% and 99.5% percentiles and lift the shadows (gamma) so
+  // the live scene and the baseline edges stay readable after dark. Computed
+  // at <= 960 px wide; cheap enough to redo once per incoming live frame.
+  function liftCanvas(img) {
+    var iw = img.naturalWidth || img.width;
+    var ih = img.naturalHeight || img.height;
+    if (!iw || !ih) return null;
+    var scale = Math.min(1, 960 / iw);
+    var w = Math.max(2, Math.round(iw * scale));
+    var h = Math.max(2, Math.round(ih * scale));
+    var off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    var octx = off.getContext('2d');
+    octx.drawImage(img, 0, 0, w, h);
+    var d = octx.getImageData(0, 0, w, h).data;
+    var hist = new Int32Array(256);
+    var i, total = w * h, lum;
+    for (i = 0; i < d.length; i += 4) {
+      lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      hist[lum]++;
+    }
+    function pct(p) {
+      var target = total * p, acc = 0;
+      for (var v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= target) return v;
+      }
+      return 255;
+    }
+    var lo = pct(0.01), hi = Math.max(lo + 16, pct(0.995));
+    // Build a 256-entry lookup: percentile stretch + shadow lift.
+    var lut = new Uint8Array(256);
+    for (i = 0; i < 256; i++) {
+      var t = (i - lo) / (hi - lo);
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      t = Math.pow(t, 0.72);
+      lut[i] = Math.round(t * 255);
+    }
+    for (i = 0; i < d.length; i += 4) {
+      d[i] = lut[d[i]];
+      d[i + 1] = lut[d[i + 1]];
+      d[i + 2] = lut[d[i + 2]];
+    }
+    octx.putImageData(new ImageData(new Uint8ClampedArray(d.buffer), w, h), 0, 0);
+    return off;
+  }
+
   // Sobel edge extraction from the baseline, drawn as a bright wireframe over
   // the live frame. Computed at <= 960 px wide once per baseline to stay cheap.
+  // The edge threshold adapts to the frame's own gradient distribution so a
+  // dark night baseline still yields a clean wireframe instead of noise or
+  // nothing at all.
   function buildEdges(img) {
     var iw = img.naturalWidth || img.width;
     var ih = img.naturalHeight || img.height;
@@ -181,9 +235,29 @@ REORIENT_PAGE_SCRIPT = r"""
         mag[idx] = Math.sqrt(gx * gx + gy * gy);
       }
     }
+    // Adaptive threshold: keep roughly the strongest 8% of pixels (by gradient
+    // magnitude) as edges, with a floor so flat/foggy frames do not fill up
+    // with sensor noise. `hi` scales line opacity relative to the threshold.
+    var hist = new Int32Array(128);
+    var total = w * h;
+    for (idx = 0; idx < total; idx++) {
+      var hb = Math.floor(mag[idx] / 8);
+      if (hb > 127) hb = 127;
+      hist[hb]++;
+    }
+    function pctMag(p) {
+      var target = total * p, acc = 0;
+      for (var b = 0; b < 128; b++) {
+        acc += hist[b];
+        if (acc >= target) return b * 8;
+      }
+      return 127 * 8;
+    }
+    var thr = Math.max(24, pctMag(0.92));
+    var hi = Math.max(thr + 8, pctMag(0.995));
+
     var out = octx.createImageData(w, h);
     var od = out.data;
-    var thr = 85;
     for (y = 1; y < h - 1; y++) {
       for (x = 1; x < w - 1; x++) {
         idx = y * w + x;
@@ -194,7 +268,8 @@ REORIENT_PAGE_SCRIPT = r"""
         od[p] = 252;
         od[p + 1] = 211;
         od[p + 2] = 77;
-        od[p + 3] = Math.min(255, 95 + Math.round((m - thr) * 0.45));
+        var strength = Math.min(1, (m - thr) / (hi - thr));
+        od[p + 3] = Math.min(255, 150 + Math.round(strength * 105));
         // dark halo on adjacent non-edge pixels so lines read on bright scenes
         var nb = [idx - 1, idx + 1, idx - w, idx + w];
         for (var k = 0; k < nb.length; k++) {
@@ -215,15 +290,28 @@ REORIENT_PAGE_SCRIPT = r"""
     return off;
   }
 
+  function isTrusted(m) {
+    return !!(m && m.matched && !m.ambiguous);
+  }
+
+  // A landmark the matcher could not fully trust (typically L1 at night: weak
+  // score but a clear, unambiguous peak) still carries a useful offset. Surface
+  // it as "tentative" guidance rather than hiding it.
+  function isTentative(m) {
+    return !!(m && !isTrusted(m) && !m.ambiguous &&
+      (m.score || 0) >= 0.12 && (m.margin || 0) >= 0.02 && m.drift_px != null);
+  }
+
   function drawMarks() {
     var lms = state.landmarks || {};
     var w = canvas.width;
     Object.keys(lms).forEach(function (name) {
       var m = lms[name];
       var ex = m.expected_x, ey = m.expected_y;
-      var trusted = m.matched && !m.ambiguous;
-      var cx = trusted ? m.x : ex;
-      var cy = trusted ? m.y : ey;
+      var trusted = isTrusted(m);
+      var tentative = isTentative(m);
+      var cx = (trusted || tentative) ? m.x : ex;
+      var cy = (trusted || tentative) ? m.y : ey;
       var ok = trusted && (m.drift_px || 0) <= (state.tolerance_px || 8);
 
       ctx.strokeStyle = '#38bdf8';
@@ -236,13 +324,15 @@ REORIENT_PAGE_SCRIPT = r"""
       ctx.lineTo(ex, ey + 40);
       ctx.stroke();
 
-      if (trusted) {
-        ctx.strokeStyle = ok ? '#34d399' : '#f87171';
+      if (trusted || tentative) {
+        ctx.strokeStyle = trusted ? (ok ? '#34d399' : '#f87171') : '#fcd34d';
         ctx.fillStyle = ctx.strokeStyle;
         ctx.lineWidth = 4;
+        if (!trusted && ctx.setLineDash) ctx.setLineDash([10, 8]);
         ctx.beginPath();
         ctx.arc(cx, cy, 18, 0, Math.PI * 2);
         ctx.stroke();
+        if (!trusted && ctx.setLineDash) ctx.setLineDash([]);
         if (cx !== ex || cy !== ey) {
           var ang = Math.atan2(cy - ey, cx - ex);
           ctx.beginPath();
@@ -260,13 +350,15 @@ REORIENT_PAGE_SCRIPT = r"""
 
       var text = name + (trusted
         ? ' ' + fmtSigned(m.dx) + ',' + fmtSigned(m.dy) + ' (' + (m.drift_px || 0).toFixed(1) + ' px)'
-        : ' untrusted');
+        : tentative
+          ? ' ~' + fmtSigned(m.dx) + ',' + fmtSigned(m.dy) + ' tentative'
+          : ' untrusted');
       ctx.font = '600 30px ui-monospace, SFMono-Regular, Menlo, monospace';
       var tw = ctx.measureText(text).width;
       var lx = Math.min(Math.max(ex - tw / 2, 8), w - tw - 16);
       ctx.fillStyle = 'rgba(11,18,32,.78)';
       ctx.fillRect(lx - 8, ey - 86, tw + 16, 42);
-      ctx.fillStyle = trusted ? (ok ? '#34d399' : '#f87171') : '#94a3b8';
+      ctx.fillStyle = trusted ? (ok ? '#34d399' : '#f87171') : tentative ? '#fcd34d' : '#94a3b8';
       ctx.fillText(text, lx, ey - 54);
     });
   }
@@ -294,12 +386,13 @@ REORIENT_PAGE_SCRIPT = r"""
         ctx.drawImage(baseImg, 0, 0, w, h);
       }
     } else {
-      // Wireframe: dimmed live image with the baseline's edge lines on top.
+      // Wireframe: contrast-lifted dimmed live image with the baseline's edge
+      // lines on top (so night frames stay legible).
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, w, h);
       if (liveReady) {
         ctx.globalAlpha = 0.72;
-        ctx.drawImage(liveImg, 0, 0, w, h);
+        ctx.drawImage(liveLift || liveImg, 0, 0, w, h);
         ctx.globalAlpha = 1;
       } else if (baseReady) {
         ctx.globalAlpha = 0.4;
@@ -307,7 +400,7 @@ REORIENT_PAGE_SCRIPT = r"""
         ctx.globalAlpha = 1;
       }
       if (baseReady && edgeCanvas) {
-        ctx.globalAlpha = 0.95;
+        ctx.globalAlpha = 1;
         ctx.drawImage(edgeCanvas, 0, 0, w, h);
         ctx.globalAlpha = 1;
       }
@@ -323,16 +416,43 @@ REORIENT_PAGE_SCRIPT = r"""
     }
   }
 
+  function moveAdvice(dx, dy) {
+    var scene = [], moves = [];
+    if (Math.abs(dx) >= 1) {
+      scene.push(fmtSigned(dx) + ' px horizontally');
+      moves.push('pan camera ' + (dx > 0 ? 'right (moves the scene left)' : 'left (moves the scene right)'));
+    }
+    if (Math.abs(dy) >= 1) {
+      scene.push(fmtSigned(dy) + ' px vertically');
+      moves.push('tilt camera ' + (dy > 0 ? 'down (moves the scene up)' : 'up (moves the scene down)'));
+    }
+    if (!scene.length) return 'Scene looks centred within a pixel - try a tiny nudge and re-check.';
+    return 'Scene is shifted ' + scene.join(', ') + ' vs baseline -> ' + moves.join(' and ') + '.';
+  }
+
   function nudgeHint() {
     if (!state) return '';
     var lms = state.landmarks || {};
     var worst = null;
+    var bestTentative = null;
+    var bestTentativeName = null;
     Object.keys(lms).forEach(function (k) {
       var m = lms[k];
-      if (!(m.matched && !m.ambiguous)) return;
-      if (!worst || (m.drift_px || 0) > (worst.drift_px || 0)) worst = m;
+      if (isTrusted(m)) {
+        if (!worst || (m.drift_px || 0) > (worst.drift_px || 0)) worst = m;
+      } else if (isTentative(m)) {
+        if (!bestTentative || (m.score || 0) > (bestTentative.score || 0)) {
+          bestTentative = m;
+          bestTentativeName = k;
+        }
+      }
     });
     if (!worst) {
+      if (bestTentative) {
+        return 'Low-confidence match only (dark/occluded) - ' + bestTentativeName + ' suggests: ' +
+          moveAdvice(bestTentative.dx || 0, bestTentative.dy || 0) +
+          ' Tentative, so confirm against the amber wireframe.';
+      }
       return 'Landmark match is untrusted right now (dark or occluded) - use the wireframe overlay to line the scene up.';
     }
     var drift = worst.drift_px || 0;
@@ -343,17 +463,7 @@ REORIENT_PAGE_SCRIPT = r"""
       }
       return 'In tolerance. Fine-tune below 2 px if you can so the next hourly check refreshes the baseline.';
     }
-    var dx = worst.dx || 0, dy = worst.dy || 0;
-    var scene = [], moves = [];
-    if (Math.abs(dx) >= 1) {
-      scene.push(fmtSigned(dx) + ' px horizontally');
-      moves.push('pan camera ' + (dx > 0 ? 'right (moves the scene left)' : 'left (moves the scene right)'));
-    }
-    if (Math.abs(dy) >= 1) {
-      scene.push(fmtSigned(dy) + ' px vertically');
-      moves.push('tilt camera ' + (dy > 0 ? 'down (moves the scene up)' : 'up (moves the scene down)'));
-    }
-    return 'Scene is shifted ' + scene.join(', ') + ' vs baseline -> ' + moves.join(' and ') + '.';
+    return moveAdvice(worst.dx || 0, worst.dy || 0);
   }
 
   function renderStatus(s) {
@@ -411,6 +521,14 @@ REORIENT_PAGE_SCRIPT = r"""
         var im = new Image();
         im.onload = function () {
           liveImg = im;
+          if (liveLiftSrc !== im) {
+            try {
+              liveLift = liftCanvas(im);
+            } catch (e) {
+              liveLift = null;
+            }
+            liveLiftSrc = im;
+          }
           liveReady = true;
           draw();
         };
@@ -522,7 +640,7 @@ def render_reorient_page(snap: dict) -> str:
 <label class="reo-toggle"><input id="marks" type="checkbox" checked> landmarks</label>
 </div>
 </div>
-<p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Wireframe shows the baseline's edges in amber over the live frame; cyan marks the baseline landmark position and green/red marks where it matched. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
+<p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Wireframe shows the baseline's edges in amber over the live frame (brightened and thresholded so it stays readable at night); cyan marks the baseline landmark position, green/red marks a trusted match, and a dashed amber ring with a <code>~</code> offset is a low-confidence tentative match to steer by after dark. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
 <p class="hint" id="mode-status"></p>
 <footer class="micro" style="margin-top:12px"><span id="build-info">{_esc(_build_footer(snap))}</span></footer>
 </main>
