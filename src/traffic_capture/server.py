@@ -103,9 +103,8 @@ REORIENT_PAGE_CSS = """
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--tap);padding:0 14px;border-radius:var(--radius-pill);border:1px solid var(--line-strong);background:var(--bg-raised);color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
 .btn:hover{background:var(--bg-hover);text-decoration:none}
 .btn.primary{border-color:var(--accent-line-strong);background:var(--accent-soft);color:var(--accent)}
-.reo-cta{display:block;padding:10px 14px;margin:12px 0 0;border-color:var(--bad-bg);background:var(--bad-bg);border-radius:var(--radius);color:var(--ink);font-weight:600}
-.reo-cta:hover{text-decoration:none;background:var(--bg-hover)}
-.guard-link{white-space:nowrap;font-weight:600}
+.reo-cta{display:flex;width:100%;justify-content:flex-start;text-align:left;white-space:normal;line-height:1.3;padding:10px 14px;margin:12px 0 0;border-radius:var(--radius)}
+.guard-link{white-space:nowrap;margin-left:4px}
 """
 
 # Self-contained client for /reorient (no build step, same-origin fetches only).
@@ -689,7 +688,7 @@ def render_status_page(snap: dict) -> str:
             "Camera position guard",
             f'<span class="pill {g_cls}">{_esc(g_state)}</span> '
             f'<span class="hint">{_esc(g_text)}</span> '
-            '<a class="guard-link" href="/reorient">Reorient camera &#8594;</a>',
+            '<a class="btn primary guard-link" href="/reorient">Reorient camera &#8594;</a>',
         ),
         (
             "Config",
@@ -712,8 +711,8 @@ def render_status_page(snap: dict) -> str:
         else '<p class="empty">No guard frame captured yet.</p>'
     )
     guard_cta = (
-        '<a class="reo-cta" href="/reorient">Camera moved - open reorient mode '
-        "to nudge it back &#8594;</a>"
+        '<a class="btn primary reo-cta" href="/reorient">Camera moved - open '
+        "reorient mode to nudge it back &#8594;</a>"
         if g_state == "moved"
         else ""
     )

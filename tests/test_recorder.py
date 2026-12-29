@@ -955,7 +955,7 @@ def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
 
         # Status page links into the mode.
         st = httpx.get(base + "/status")
-        assert 'href="/reorient"' in st.text
+        assert 'class="btn primary guard-link" href="/reorient"' in st.text
 
         # Enter reorient mode via the UI's POST.
         r = httpx.post(base + "/reorient/start")
