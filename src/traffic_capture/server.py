@@ -116,6 +116,14 @@ button.reo-cta{-webkit-appearance:none;appearance:none}
 .reo-adopt-confirm[hidden],.reo-adopt [hidden]{display:none}
 .reo-adopt .btn.reo-cta{margin:0;min-height:var(--tap);font-size:13px;padding:0 14px;box-shadow:none}
 .reo-adopt-result{flex:1 0 100%;margin:0;font-size:13px;color:var(--ok)}
+.reo-fs{position:fixed;inset:0;z-index:100;background:#000;display:flex;flex-direction:column;padding:calc(8px + var(--safe-top)) calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(8px + var(--safe-left))}
+.reo-fs[hidden]{display:none}
+.reo-fs-stage{flex:1 1 auto;min-height:0;width:100%;display:flex;align-items:center;justify-content:center}
+.reo-fs-stage canvas{display:block;max-width:100%;max-height:100%;width:auto;height:auto;border:0;border-radius:0;background:#000}
+.reo-fs-bar{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding-top:8px}
+.reo-fs-bar .reo-controls{padding:2px 0 0;flex:1 1 260px}
+.reo-fs-bar .btn{min-height:var(--tap)}
+body.fs-open{overflow:hidden}
 """
 
 # Self-contained client for /reorient (no build step, same-origin fetches only).
@@ -143,6 +151,16 @@ REORIENT_PAGE_SCRIPT = r"""
   var adoptYes = document.getElementById('adopt-yes');
   var adoptNo = document.getElementById('adopt-no');
   var adoptMsg = document.getElementById('adopt-result');
+  var controls = document.getElementById('reo-controls');
+  var fsToggle = document.getElementById('fs-toggle');
+  var fsEl = document.getElementById('reo-fs');
+  var fsStage = document.getElementById('reo-fs-stage');
+  var fsBar = document.getElementById('reo-fs-bar');
+  var fsExit = document.getElementById('reo-fs-exit');
+  var canvasWrap = canvas.parentNode;
+  var stageCard = canvasWrap ? canvasWrap.parentNode : null;
+  var canvasAnchor = null;
+  var controlsAnchor = null;
   var baseBust = 0;
 
   var state = null;
@@ -581,6 +599,66 @@ REORIENT_PAGE_SCRIPT = r"""
       draw();
     });
   }
+  // Fullscreen alignment view: a CSS fixed overlay that fills the viewport
+  // (works on phone browsers, including iOS where the Fullscreen API is
+  // limited), upgraded to native fullscreen where supported. The live canvas
+  // and its controls are moved into the overlay and put back on exit, so all
+  // existing handlers and the redraw loop keep working untouched.
+  function enterFs() {
+    if (!fsEl.hidden) return;
+    canvasAnchor = document.createElement('span');
+    canvas.parentNode.insertBefore(canvasAnchor, canvas);
+    controlsAnchor = document.createElement('span');
+    controls.parentNode.insertBefore(controlsAnchor, controls);
+    fsStage.appendChild(canvas);
+    fsBar.insertBefore(controls, fsExit);
+    fsEl.hidden = false;
+    document.body.classList.add('fs-open');
+    draw();
+    if (fsEl.requestFullscreen) {
+      try {
+        var p = fsEl.requestFullscreen();
+        if (p && p.catch) p.catch(function () {});
+      } catch (e) {}
+    }
+  }
+
+  function exitFs() {
+    if (fsEl.hidden) return;
+    fsEl.hidden = true;
+    document.body.classList.remove('fs-open');
+    if (canvasAnchor && canvasAnchor.parentNode) {
+      canvasAnchor.parentNode.insertBefore(canvas, canvasAnchor);
+      canvasAnchor.parentNode.removeChild(canvasAnchor);
+    } else if (canvasWrap) {
+      canvasWrap.insertBefore(canvas, emptyEl);
+    }
+    canvasAnchor = null;
+    if (controlsAnchor && controlsAnchor.parentNode) {
+      controlsAnchor.parentNode.insertBefore(controls, controlsAnchor);
+      controlsAnchor.parentNode.removeChild(controlsAnchor);
+    } else if (stageCard) {
+      stageCard.appendChild(controls);
+    }
+    controlsAnchor = null;
+    if (document.fullscreenElement) {
+      try {
+        var p = document.exitFullscreen();
+        if (p && p.catch) p.catch(function () {});
+      } catch (e) {}
+    }
+    draw();
+  }
+
+  fsToggle.addEventListener('click', enterFs);
+  fsExit.addEventListener('click', exitFs);
+  document.addEventListener('fullscreenchange', function () {
+    // User left native fullscreen (Esc/gesture): drop the overlay too.
+    if (!document.fullscreenElement && !fsEl.hidden) exitFs();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !fsEl.hidden) exitFs();
+  });
   finishBtn.addEventListener('click', finish);
   adoptBtn.addEventListener('click', function () {
     adoptConfirm.hidden = false;
@@ -674,7 +752,7 @@ def render_reorient_page(snap: dict) -> str:
 <canvas id="view" width="1920" height="1080" aria-label="Baseline and live camera overlay"></canvas>
 <div class="reo-empty" id="empty" hidden>Waiting for camera frames...</div>
 </div>
-<div class="reo-controls">
+<div class="reo-controls" id="reo-controls">
 <label class="reo-toggle" for="view-mode">View</label>
 <select id="view-mode" class="reo-select" aria-label="Overlay view mode">
 <option value="wire" selected>Wireframe</option>
@@ -688,6 +766,13 @@ def render_reorient_page(snap: dict) -> str:
 <span class="hint" id="blend-val">50% live</span>
 </span>
 <label class="reo-toggle"><input id="marks" type="checkbox" checked> landmarks</label>
+<button class="btn" type="button" id="fs-toggle">Fullscreen</button>
+</div>
+</div>
+<div class="reo-fs" id="reo-fs" hidden>
+<div class="reo-fs-stage" id="reo-fs-stage"></div>
+<div class="reo-fs-bar" id="reo-fs-bar">
+<button class="btn primary" type="button" id="reo-fs-exit">Exit fullscreen</button>
 </div>
 </div>
 <div class="card reo-adopt">
@@ -700,7 +785,7 @@ def render_reorient_page(snap: dict) -> str:
 </span>
 <p class="reo-adopt-result" id="adopt-result" role="status"></p>
 </div>
-<p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Wireframe shows the baseline's edges in amber over the live frame (brightened and thresholded so it stays readable at night); cyan marks the baseline landmark position, green/red marks a trusted match, and a dashed amber ring with a <code>~</code> offset is a low-confidence tentative match to steer by after dark. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
+<p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Wireframe shows the baseline's edges in amber over the live frame (brightened and thresholded so it stays readable at night); cyan marks the baseline landmark position, green/red marks a trusted match, and a dashed amber ring with a <code>~</code> offset is a low-confidence tentative match to steer by after dark. Use <strong>Fullscreen</strong> (under the overlay) to fill the screen while nudging the mount; the View selector and landmarks toggle stay available there. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
 <p class="hint" id="mode-status"></p>
 <footer class="micro" style="margin-top:12px"><span id="build-info">{_esc(_build_footer(snap))}</span></footer>
 </main>
