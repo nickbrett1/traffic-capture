@@ -73,8 +73,8 @@ on ryzen and writes to `/datasets/highway-traffic`:
   dir records it so it is not repeated. The status page shows retention progress
   (day folders retained / target, oldest day, bytes retained) refreshed each hourly
   prune sweep.
-- **Reorient mode** (`/reorient`, linked from the status page and shown as a banner
-  while the camera is `moved`): a live alignment view for nudging the mount back. It
+- **Reorient mode** (`/reorient`, opened from the `Camera Moved` warning button on
+  `/status` when the camera guard is `moved`): a live alignment view for nudging the mount back. It
   overlays the nearest-hour baseline's edges (amber wireframe, Sobel, threshold
   adapted to the frame's own gradient distribution) on the contrast-lifted live
   guard frame by default, with a Blend/baseline-to-live slider and Live-only mode

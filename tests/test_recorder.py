@@ -960,9 +960,11 @@ def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
         baselines = sorted((out / "guard" / "baselines").glob("*.jpg"))
         assert len(baselines) == 1
 
-        # Status page links into the mode.
+        # Status page has no always-on "Reorient camera" button; the mode is
+        # entered from the warning banner when the camera is moved.
         st = httpx.get(base + "/status")
-        assert 'class="btn primary guard-link" href="/reorient"' in st.text
+        assert "Reorient camera" not in st.text
+        assert 'href="/reorient"' not in st.text
 
         # Enter reorient mode via the UI's POST.
         r = httpx.post(base + "/reorient/start")

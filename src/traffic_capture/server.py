@@ -109,7 +109,6 @@ REORIENT_PAGE_CSS = """
 .reo-cta{width:auto;min-height:2.5rem;margin:12px 0 0;padding:10px 20px;border:1px solid var(--bad);border-radius:var(--radius-pill);background:var(--bad-bg);color:var(--bad);font-size:14px;font-weight:700;white-space:nowrap;box-shadow:0 0 0 2px rgba(248,113,113,.12)}
 button.reo-cta{-webkit-appearance:none;appearance:none}
 .reo-cta:hover{background:rgba(248,113,113,.32);text-decoration:none}
-.guard-link{white-space:nowrap;margin-left:4px}
 .reo-adopt{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;padding:12px 14px;margin-bottom:12px}
 .reo-adopt p{margin:0;font-size:13px;color:var(--ink-dim);flex:1 1 260px}
 .reo-adopt-confirm{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
@@ -1081,8 +1080,7 @@ def render_status_page(snap: dict) -> str:
         (
             "Camera position guard",
             f'<span class="pill {g_cls}">{_esc(g_state)}</span> '
-            f'<span class="hint">{_esc(g_text)}</span> '
-            '<a class="btn primary guard-link" href="/reorient">Reorient camera &#8594;</a>',
+            f'<span class="hint">{_esc(g_text)}</span>',
         ),
         (
             "Config",
