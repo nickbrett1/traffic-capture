@@ -103,7 +103,8 @@ REORIENT_PAGE_CSS = """
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--tap);padding:0 14px;border-radius:var(--radius-pill);border:1px solid var(--line-strong);background:var(--bg-raised);color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
 .btn:hover{background:var(--bg-hover);text-decoration:none}
 .btn.primary{border-color:var(--accent-line-strong);background:var(--accent-soft);color:var(--accent)}
-.reo-cta{width:auto;margin:12px 0 0;padding:10px 18px;border-color:var(--bad);background:var(--bad-bg);color:var(--bad);font-weight:700;white-space:nowrap}
+.reo-cta{width:auto;min-height:2.5rem;margin:12px 0 0;padding:10px 20px;border:1px solid var(--bad);border-radius:var(--radius-pill);background:var(--bad-bg);color:var(--bad);font-size:14px;font-weight:700;white-space:nowrap;box-shadow:0 0 0 2px rgba(248,113,113,.12)}
+button.reo-cta{-webkit-appearance:none;appearance:none}
 .reo-cta:hover{background:rgba(248,113,113,.32);text-decoration:none}
 .guard-link{white-space:nowrap;margin-left:4px}
 """
@@ -756,7 +757,7 @@ def render_status_page(snap: dict) -> str:
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="traffic-capture">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<style>{STATUS_PAGE_CSS}</style>
+<style>{STATUS_PAGE_CSS}{REORIENT_PAGE_CSS}</style>
 </head>
 <body>
 <header class="topbar">

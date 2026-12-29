@@ -309,6 +309,9 @@ def test_http_surface(tmp_path):
         assert 'id="build-info"' in s.text
         # house style tokens + iOS/PWA icon wiring
         assert "--bg:#0b1220" in s.text
+        # Status page needs the shared button/warning classes, not just the
+        # reorient page's own stylesheet.
+        assert ".btn{" in s.text and ".reo-cta{" in s.text
         assert 'rel="apple-touch-icon" href="/apple-touch-icon.png"' in s.text
         assert 'rel="manifest" href="/manifest.webmanifest"' in s.text
         assert 'name="apple-mobile-web-app-capable" content="yes"' in s.text
