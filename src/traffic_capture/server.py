@@ -898,15 +898,17 @@ def _fmt_interval(seconds: float) -> str:
 
 
 def _build_footer(snap: dict) -> str:
-    """Short build id + UTC build time so a stale image is obvious."""
+    """Short build id + local build time so a stale image is obvious."""
     bid = str(snap.get("build_id") or "dev")
     short = bid[:12] if len(bid) > 12 else bid
     parts = [f"build {short}"]
     raw = snap.get("build_time") or ""
     if raw:
         try:
-            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00")).astimezone(UTC)
-            parts.append("built " + dt.strftime("%Y-%m-%d %H:%M UTC"))
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            tz_name = str(snap.get("display_tz") or "America/New_York")
+            local = dt.astimezone(_zone(tz_name))
+            parts.append("built " + local.strftime("%Y-%m-%d %H:%M %Z"))
         except ValueError:
             parts.append("built " + str(raw))
     return " · ".join(parts)

@@ -1203,12 +1203,21 @@ def test_landmarks_peaked_within_gates_lighting_heal():
     assert landmarks_peaked_within({"state": "unmatched", "landmarks": {}}, 2.0) is False
 
 
-def test_build_footer_formats_short_id_and_utc_time():
+def test_build_footer_formats_short_id_and_local_time():
     from traffic_capture.server import _build_footer
 
     assert _build_footer({}) == "build dev"
     full = "0123456789abcdef0123456789abcdef01234567"
+    # 01:05Z on 29 Dec is 20:05 EST on 28 Dec in the default display timezone.
     out = _build_footer({"build_id": full, "build_time": "2026-12-29T01:05:00Z"})
-    assert out == "build 0123456789ab · built 2026-12-29 01:05 UTC"
+    assert out == "build 0123456789ab · built 2026-12-28 20:05 EST"
+    out_utc = _build_footer(
+        {
+            "build_id": full,
+            "build_time": "2026-12-29T01:05:00Z",
+            "display_tz": "UTC",
+        }
+    )
+    assert out_utc == "build 0123456789ab · built 2026-12-29 01:05 UTC"
     bad = _build_footer({"build_id": "x", "build_time": "not-a-date"})
     assert bad == "build x · built not-a-date"

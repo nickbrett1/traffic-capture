@@ -1123,6 +1123,7 @@ class Recorder:
             "remaining_s": round(remaining, 1),
             "guard_enabled": self.config.guard_enabled,
             "tolerance_px": self.config.guard_tolerance_px,
+            "display_tz": self.config.display_tz,
             "width": self.config.guard_frame_width,
             "height": self.config.guard_frame_height,
             "build_id": self.config.build_id,
