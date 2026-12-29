@@ -83,16 +83,16 @@ footer{padding-top:4px}
 @media (max-width:600px){.stats th{display:block;width:auto;padding:8px 12px 0}.stats td{display:block;padding:0 12px 8px}}
 """
 
-# Additional rules for the inline reorient-camera view on /status.
+# Additional rules for the /reorient camera page; STATUS_PAGE_CSS is prepended.
 REORIENT_PAGE_CSS = """
-.reo-panel{padding:12px 14px;margin:0 0 12px}
-.reo-panel[hidden]{display:none}
+.reo-head{padding:12px 14px;margin-bottom:12px}
 .reo-readout{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px}
 .reo-drift{font-size:22px;font-weight:700;letter-spacing:-.02em;color:var(--ink-strong);font-variant-numeric:tabular-nums}
 .reo-drift.ok{color:var(--ok)}
 .reo-drift.bad{color:var(--bad)}
 .reo-hint{margin:8px 0 0;font-size:13px;color:var(--ink-dim);min-height:1.4em}
-.reo-canvas-wrap{position:relative;margin-top:10px}
+.reo-stage{padding:10px;margin-bottom:12px}
+.reo-canvas-wrap{position:relative}
 .reo-canvas-wrap canvas{display:block;width:100%;height:auto;border-radius:var(--radius-sm);border:1px solid var(--line);background:#000}
 .reo-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--ink-muted);background:rgba(2,6,16,.55);border-radius:var(--radius-sm);padding:16px;text-align:center}
 .reo-empty[hidden]{display:none}
@@ -103,33 +103,30 @@ REORIENT_PAGE_CSS = """
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--tap);padding:0 14px;border-radius:var(--radius-pill);border:1px solid var(--line-strong);background:var(--bg-raised);color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
 .btn:hover{background:var(--bg-hover);text-decoration:none}
 .btn.primary{border-color:var(--accent-line-strong);background:var(--accent-soft);color:var(--accent)}
-.reo-cta{display:block;width:100%;text-align:left;padding:10px 14px;margin:12px 0 0;border:1px solid transparent;border-color:var(--bad-bg);background:var(--bad-bg);border-radius:var(--radius);color:var(--ink);font:inherit;font-weight:600;cursor:pointer}
-.reo-cta:hover{background:var(--bg-hover)}
-button.guard-link{background:none;border:0;padding:0;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
-button.guard-link:hover{text-decoration:underline;text-underline-offset:2px}
+.reo-cta{display:block;padding:10px 14px;margin:12px 0 0;border-color:var(--bad-bg);background:var(--bad-bg);border-radius:var(--radius);color:var(--ink);font-weight:600}
+.reo-cta:hover{text-decoration:none;background:var(--bg-hover)}
+.guard-link{white-space:nowrap;font-weight:600}
 """
 
-# Self-contained client for the inline reorient view (no build step).
-REORIENT_VIEW_SCRIPT = r"""
+# Self-contained client for /reorient (no build step, same-origin fetches only).
+REORIENT_PAGE_SCRIPT = r"""
 (function () {
-  var panel = document.getElementById('reorient-panel');
-  if (!panel) return;
   var statusUrl = '/reorient/status.json';
   var currentUrl = '/reorient/current.jpg';
   var baselineUrl = '/reorient/baseline.jpg';
-  var canvas = document.getElementById('reo-view');
+  var canvas = document.getElementById('view');
   var ctx = canvas.getContext('2d');
-  var blend = document.getElementById('reo-blend');
-  var blendVal = document.getElementById('reo-blend-val');
-  var marks = document.getElementById('reo-marks');
-  var pill = document.getElementById('reo-pill');
-  var driftEl = document.getElementById('reo-drift');
-  var metaEl = document.getElementById('reo-meta');
-  var hintEl = document.getElementById('reo-hint');
-  var modeEl = document.getElementById('reo-mode-status');
-  var emptyEl = document.getElementById('reo-empty');
-  var flipBtn = document.getElementById('reo-flip');
-  var closeBtn = document.getElementById('reo-close');
+  var blend = document.getElementById('blend');
+  var blendVal = document.getElementById('blend-val');
+  var marks = document.getElementById('marks');
+  var pill = document.getElementById('state-pill');
+  var driftEl = document.getElementById('drift');
+  var metaEl = document.getElementById('meta');
+  var hintEl = document.getElementById('hint');
+  var modeEl = document.getElementById('mode-status');
+  var emptyEl = document.getElementById('empty');
+  var flipBtn = document.getElementById('flip');
+  var finishBtn = document.getElementById('finish');
 
   var state = null;
   var baseImg = new Image();
@@ -138,7 +135,7 @@ REORIENT_VIEW_SCRIPT = r"""
   var liveReady = false;
   var loadedBaseHour = null;
   var pollTimer = null;
-  var active = false;
+  var stopping = false;
 
   function fmtSigned(n) {
     n = Math.round(n || 0);
@@ -315,46 +312,20 @@ REORIENT_VIEW_SCRIPT = r"""
     }).catch(function () {});
   }
 
-  function disableAutoRefresh() {
-    var meta = document.querySelector('meta[http-equiv="refresh"]');
-    if (!meta) return;
-    meta.setAttribute('content', '999999');
-    if (meta.parentNode) meta.parentNode.removeChild(meta);
-  }
-
-  function openReorient() {
-    if (active) {
-      panel.scrollIntoView({behavior: 'smooth', block: 'start'});
-      return;
-    }
-    active = true;
-    disableAutoRefresh();
-    panel.hidden = false;
-    hintEl.textContent = 'Starting reorient mode...';
-    try { panel.scrollIntoView({behavior: 'smooth', block: 'start'}); } catch (e) {}
-    fetch('/reorient/start', {method: 'POST'})
-      .then(function (r) { return r.json(); })
-      .then(function (s) {
-        renderStatus(s);
-        refreshStatus();
-        pollTimer = setInterval(refreshStatus, 1000);
-      })
-      .catch(function () {
-        hintEl.textContent = 'Could not start reorient mode.';
-      });
-  }
-
   function stopMode() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
+    if (stopping) return;
+    stopping = true;
+    if (pollTimer) clearInterval(pollTimer);
+    try {
+      navigator.sendBeacon('/reorient/stop');
+    } catch (e) {
+      fetch('/reorient/stop', {method: 'POST', keepalive: true}).catch(function () {});
     }
   }
 
-  function closeReorient() {
-    if (!active) return;
-    active = false;
-    stopMode();
+  function finish() {
+    if (pollTimer) clearInterval(pollTimer);
+    stopping = true;
     fetch('/reorient/stop', {method: 'POST'})
       .catch(function () {})
       .then(function () { window.location.href = '/status'; });
@@ -372,57 +343,78 @@ REORIENT_VIEW_SCRIPT = r"""
     flipBtn.textContent = liveOnly ? 'Show live only' : 'Blend 50/50';
     draw();
   });
-  closeBtn.addEventListener('click', closeReorient);
-  document.querySelectorAll('.reorient-open').forEach(function (btn) {
-    btn.addEventListener('click', openReorient);
-  });
-  window.addEventListener('pagehide', function () {
-    if (!active) return;
-    active = false;
-    stopMode();
-    try {
-      navigator.sendBeacon('/reorient/stop');
-    } catch (e) {
-      fetch('/reorient/stop', {method: 'POST', keepalive: true}).catch(function () {});
-    }
-  });
+  finishBtn.addEventListener('click', finish);
+  window.addEventListener('pagehide', stopMode);
 
-  try {
-    var params = new URLSearchParams(window.location.search);
-    if (params.has('reorient')) {
-      window.history.replaceState(null, '', '/status');
-      openReorient();
-    }
-  } catch (e) {}
+  fetch('/reorient/start', {method: 'POST'})
+    .then(function (r) { return r.json(); })
+    .then(function (s) {
+      renderStatus(s);
+      refreshStatus();
+      pollTimer = setInterval(refreshStatus, 1000);
+    })
+    .catch(function () {
+      hintEl.textContent = 'Could not start reorient mode.';
+    });
 })();
 """
 
 
-def _reorient_panel_html() -> str:
-    """Inline reorient view embedded in /status (hidden until opened)."""
-    return """<section class="card reo-panel" id="reorient-panel" hidden>
-<div class="reo-readout">
-<span class="pill" id="reo-pill">unknown</span>
-<span class="reo-drift" id="reo-drift">-</span>
-<span class="hint" id="reo-meta"></span>
-<button class="btn primary" type="button" id="reo-close" style="margin-left:auto">Done</button>
+def render_reorient_page(snap: dict) -> str:
+    """Live camera-reorientation page: baseline/live overlay + drift feedback."""
+    g_state = snap.get("state") or "unknown"
+    pill_cls = {"ok": "ok", "moved": "bad", "unmatched": "warn"}.get(g_state, "")
+    drift = snap.get("drift_px")
+    drift_text = "-" if drift is None else f"{drift:.1f} px"
+    drift_cls = {"ok": "ok", "moved": "bad"}.get(g_state, "")
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>traffic-capture - reorient camera</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b1220">
+<style>{STATUS_PAGE_CSS}{REORIENT_PAGE_CSS}</style>
+</head>
+<body>
+<header class="topbar">
+<div class="wrap bar">
+<span class="wordmark">traffic-capture <span class="muted">- reorient camera</span></span>
+<button class="btn primary" type="button" id="finish">Done</button>
 </div>
-<p class="reo-hint" id="reo-hint">Starting reorient mode...</p>
+</header>
+<main class="wrap">
+<div class="card reo-head">
+<div class="reo-readout">
+<span class="pill {pill_cls}" id="state-pill">{_esc(g_state)}</span>
+<span class="reo-drift {drift_cls}" id="drift">{_esc(drift_text)}</span>
+<span class="hint" id="meta"></span>
+</div>
+<p class="reo-hint" id="hint">Starting reorient mode...</p>
+</div>
+<div class="card still reo-stage">
 <div class="reo-canvas-wrap">
-<canvas id="reo-view" width="1920" height="1080" aria-label="Baseline and live camera overlay"></canvas>
-<div class="reo-empty" id="reo-empty" hidden>Waiting for camera frames...</div>
+<canvas id="view" width="1920" height="1080" aria-label="Baseline and live camera overlay"></canvas>
+<div class="reo-empty" id="empty" hidden>Waiting for camera frames...</div>
 </div>
 <div class="reo-controls">
 <span class="reo-blend">Baseline</span>
-<input id="reo-blend" type="range" min="0" max="100" value="50" aria-label="Baseline to live blend">
+<input id="blend" type="range" min="0" max="100" value="50" aria-label="Baseline to live blend">
 <span class="reo-blend">Live</span>
-<span class="hint" id="reo-blend-val">50% live</span>
-<label class="reo-toggle"><input id="reo-marks" type="checkbox" checked> landmarks</label>
-<button class="btn" type="button" id="reo-flip">Show live only</button>
+<span class="hint" id="blend-val">50% live</span>
+<label class="reo-toggle"><input id="marks" type="checkbox" checked> landmarks</label>
+<button class="btn" type="button" id="flip">Show live only</button>
+</div>
 </div>
 <p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Cyan marks the baseline landmark position; green/red marks where it matched live. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
-<p class="hint" id="reo-mode-status"></p>
-</section>"""
+<p class="hint" id="mode-status"></p>
+</main>
+<script>{REORIENT_PAGE_SCRIPT}</script>
+</body>
+</html>
+"""
 
 
 def _esc(value: object) -> str:
@@ -697,8 +689,7 @@ def render_status_page(snap: dict) -> str:
             "Camera position guard",
             f'<span class="pill {g_cls}">{_esc(g_state)}</span> '
             f'<span class="hint">{_esc(g_text)}</span> '
-            '<button class="guard-link reorient-open" type="button">'
-            'Reorient camera &#8594;</button>',
+            '<a class="guard-link" href="/reorient">Reorient camera &#8594;</a>',
         ),
         (
             "Config",
@@ -721,8 +712,8 @@ def render_status_page(snap: dict) -> str:
         else '<p class="empty">No guard frame captured yet.</p>'
     )
     guard_cta = (
-        '<button class="reo-cta reorient-open" type="button">Camera moved - open '
-        "reorient mode to nudge it back &#8594;</button>"
+        '<a class="reo-cta" href="/reorient">Camera moved - open reorient mode '
+        "to nudge it back &#8594;</a>"
         if g_state == "moved"
         else ""
     )
@@ -750,7 +741,7 @@ def render_status_page(snap: dict) -> str:
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="traffic-capture">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<style>{STATUS_PAGE_CSS}{REORIENT_PAGE_CSS}</style>
+<style>{STATUS_PAGE_CSS}</style>
 </head>
 <body>
 <header class="topbar">
@@ -762,7 +753,6 @@ def render_status_page(snap: dict) -> str:
 <main class="wrap">
 {_retention_hero(snap)}
 {guard_cta}
-{_reorient_panel_html()}
 <p class="lede" style="margin-top:16px">Highway traffic recorder</p>
 <h2 class="section-title">Latest traffic stream <span class="quiet" style="text-transform:none;letter-spacing:0">— taken {_esc(stream_taken or "n/a")}</span></h2>
 <div class="card still">
@@ -820,7 +810,6 @@ def render_status_page(snap: dict) -> str:
   }} catch (e) {{}}
 }})();
 </script>
-<script>{REORIENT_VIEW_SCRIPT}</script>
 </body>
 </html>
 """
@@ -924,9 +913,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._serve_latest("latest_stream_path")
             return
         if path == "/reorient":
-            self.send_response(302)
-            self.send_header("Location", "/status?reorient=1")
-            self.end_headers()
+            body = render_reorient_page(rec.reorient_snapshot()).encode("utf-8")
+            self._send(200, "text/html; charset=utf-8", body)
             return
         if path == "/reorient/status.json":
             payload = json.dumps(rec.reorient_snapshot()).encode("utf-8")

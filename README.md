@@ -73,9 +73,8 @@ on ryzen and writes to `/datasets/highway-traffic`:
   dir records it so it is not repeated. The status page shows retention progress
   (day folders retained / target, oldest day, bytes retained) refreshed each hourly
   prune sweep.
-- **Reorient mode** (an inline view on `/status`, opened from the "Reorient camera"
-  button or the banner shown while the camera is `moved`; `/reorient` redirects to
-  `/status?reorient=1`): a live alignment view for nudging the mount back. It
+- **Reorient mode** (`/reorient`, linked from the status page and shown as a banner
+  while the camera is `moved`): a live alignment view for nudging the mount back. It
   blends the nearest-hour baseline with the live guard frame (slider from baseline to
   live) and overlays each landmark's expected vs matched position, with per-landmark
   `dx`/`dy` offsets and a plain-language pan/tilt hint. The recorder matches about every
@@ -84,10 +83,9 @@ on ryzen and writes to `/datasets/highway-traffic`:
   baselines, trip evidence, or alerts. The mode stops on **Done**, when the page is
   left, or after 15 minutes, and an immediate normal guard check then refreshes
   `/status` (and the `camera back in place` alert on transition). Endpoints:
-  `POST /reorient/start|stop`, `/reorient/status.json`, `/reorient/current.jpg`,
-  `/reorient/baseline.jpg`. The status page's 10 s auto-refresh is paused while the
-  view is open and resumes when it closes. The `guard/reorient/` frame is the only
-  extra file written while the mode is active.
+  `POST /reorient/start|stop`, `GET /reorient`, `/reorient/status.json`,
+  `/reorient/current.jpg`, `/reorient/baseline.jpg`. The `guard/reorient/` frame is
+  the only extra file written while the mode is active.
 - **HTTP**: `/healthz` (200/503; includes a `guard` object, never 503 for a moved camera),
   `/retention.json` (flat retention-progress payload for dashboard widgets, e.g. a
   gethomepage `customapi` tile: `days`, `percent`, `segments`, `dataset_bytes`,
