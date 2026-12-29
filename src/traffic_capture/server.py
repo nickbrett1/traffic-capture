@@ -409,6 +409,7 @@ def render_reorient_page(snap: dict) -> str:
 </div>
 <p class="hint">Nudge the mount until the live frame lines up with the baseline and drift drops below tolerance. Cyan marks the baseline landmark position; green/red marks where it matched live. Reorient mode stops when you press Done, leave the page, or after 15 minutes.</p>
 <p class="hint" id="mode-status"></p>
+<footer class="micro" style="margin-top:12px"><span id="build-info">{_esc(_build_footer(snap))}</span></footer>
 </main>
 <script>{REORIENT_PAGE_SCRIPT}</script>
 </body>
@@ -513,6 +514,21 @@ def _fmt_interval(seconds: float) -> str:
     if seconds >= 60 and seconds % 60 == 0:
         return f"{int(seconds // 60)} min"
     return f"{seconds:g} s"
+
+
+def _build_footer(snap: dict) -> str:
+    """Short build id + UTC build time so a stale image is obvious."""
+    bid = str(snap.get("build_id") or "dev")
+    short = bid[:12] if len(bid) > 12 else bid
+    parts = [f"build {short}"]
+    raw = snap.get("build_time") or ""
+    if raw:
+        try:
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00")).astimezone(UTC)
+            parts.append("built " + dt.strftime("%Y-%m-%d %H:%M UTC"))
+        except ValueError:
+            parts.append("built " + str(raw))
+    return " · ".join(parts)
 
 
 def _disk_cell(snap: dict, extrap_gb_day: float) -> str:
@@ -767,7 +783,7 @@ def render_status_page(snap: dict) -> str:
 {rows_html}
 </table>
 </div>
-<footer class="micro" style="margin-top:12px">Refreshes every 10 s · tap an image to expand</footer>
+<footer class="micro" style="margin-top:12px">Refreshes every 10 s · tap an image to expand<br><span id="build-info">{_esc(_build_footer(snap))}</span></footer>
 </main>
 <div class="fs" id="fs" hidden>
 <img id="fs-img" alt="">

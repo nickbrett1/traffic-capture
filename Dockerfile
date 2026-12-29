@@ -45,4 +45,9 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=10s CMD curl -fsS "http:
 ENV HOME=/tmp
 RUN mkdir -p /datasets/highway-traffic && chown -R 1000:1000 /datasets
 USER 1000:1000
+# LOCAL EDIT (traffic-capture): bake build metadata into the image for the page
+# footer so it is obvious which build the running container serves.
+ARG GIT_SHA=dev
+ARG BUILD_TIME=
+ENV CAPTURE_BUILD_ID=${GIT_SHA} CAPTURE_BUILD_TIME=${BUILD_TIME}
 CMD ["python","-m","traffic_capture","--host","0.0.0.0","--port","8860"]

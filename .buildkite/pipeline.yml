@@ -155,8 +155,12 @@ steps:
           exit 0
         fi
         docker buildx create --bootstrap --name "$$BUILDX_BUILDER_NAME" >/dev/null
+        BUILD_TIME="$$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         docker buildx build --builder "$$BUILDX_BUILDER_NAME" --platform linux/amd64 \
           --cache-from type=registry,ref=$$CACHE_REF \
           --cache-to type=registry,ref=$$CACHE_REF,mode=max \
           --label org.opencontainers.image.revision=$$BUILDKITE_COMMIT \
+          --label org.opencontainers.image.created=$$BUILD_TIME \
+          --build-arg GIT_SHA=$$BUILDKITE_COMMIT \
+          --build-arg BUILD_TIME=$$BUILD_TIME \
           -t $$IMAGE:$$BUILDKITE_COMMIT -t $$IMAGE:latest --push .

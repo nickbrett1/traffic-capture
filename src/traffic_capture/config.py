@@ -62,6 +62,9 @@ class Config:
     stream_snapshot_interval_seconds: float = 60.0
     # Timezone used to render times on the /status page (healthz stays UTC).
     display_tz: str = "America/New_York"
+    # Image build metadata shown in the page footer (set by the Docker image).
+    build_id: str = "dev"
+    build_time: str = ""
     ntfy_topic: str = "nick-traffic-capture-9831"
     ntfy_url: str = "https://ntfy.sh"
     stall_timeout_seconds: float = 5.0
@@ -98,6 +101,8 @@ class Config:
                 "CAPTURE_STREAM_SNAPSHOT_INTERVAL_SECONDS", 60.0
             ),
             display_tz=os.environ.get("CAPTURE_DISPLAY_TZ") or "America/New_York",
+            build_id=os.environ.get("CAPTURE_BUILD_ID") or "dev",
+            build_time=os.environ.get("CAPTURE_BUILD_TIME") or "",
             ntfy_topic=os.environ.get("CAPTURE_NTFY_TOPIC") or "nick-traffic-capture-9831",
             ntfy_url=os.environ.get("CAPTURE_NTFY_URL") or "https://ntfy.sh",
             stall_timeout_seconds=_env_float("CAPTURE_STALL_TIMEOUT_SECONDS", 5.0),

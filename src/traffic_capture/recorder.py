@@ -1007,6 +1007,8 @@ class Recorder:
             "tolerance_px": self.config.guard_tolerance_px,
             "width": self.config.guard_frame_width,
             "height": self.config.guard_frame_height,
+            "build_id": self.config.build_id,
+            "build_time": self.config.build_time,
             "baseline_hour": last.get("baseline_hour", ref_hour),
             "baseline_at": last.get("baseline_at"),
             "baseline_available": base_path is not None,
@@ -1392,6 +1394,8 @@ class Recorder:
                 "crf": self.config.crf,
                 "fps": self.config.fps,
                 "display_tz": self.config.display_tz,
+                "build_id": self.config.build_id,
+                "build_time": self.config.build_time,
                 "guard": {
                     **self._guard_info,
                     "landmarks": dict(self._guard_info.get("landmarks") or {}),

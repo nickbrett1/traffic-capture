@@ -305,6 +305,8 @@ def test_http_surface(tmp_path):
         assert "/latest-stream.jpg" in s.text
         assert "Camera position guard" in s.text
         assert "What is recorded" not in s.text
+        assert "build dev" in s.text
+        assert 'id="build-info"' in s.text
         # house style tokens + iOS/PWA icon wiring
         assert "--bg:#0b1220" in s.text
         assert 'rel="apple-touch-icon" href="/apple-touch-icon.png"' in s.text
@@ -969,6 +971,7 @@ def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
         assert "reorient" in page.text.lower()
         assert 'id="view"' in page.text and 'id="blend"' in page.text
         assert "landmarks" in page.text
+        assert "build dev" in page.text
         bimg = httpx.get(base + "/reorient/baseline.jpg")
         assert bimg.status_code == 200
         assert bimg.headers["content-type"] == "image/jpeg"
@@ -1034,3 +1037,14 @@ def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
         frames.running = False
         server.shutdown()
         server.server_close()
+
+
+def test_build_footer_formats_short_id_and_utc_time():
+    from traffic_capture.server import _build_footer
+
+    assert _build_footer({}) == "build dev"
+    full = "0123456789abcdef0123456789abcdef01234567"
+    out = _build_footer({"build_id": full, "build_time": "2026-12-29T01:05:00Z"})
+    assert out == "build 0123456789ab · built 2026-12-29 01:05 UTC"
+    bad = _build_footer({"build_id": "x", "build_time": "not-a-date"})
+    assert bad == "build x · built not-a-date"

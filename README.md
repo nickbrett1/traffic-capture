@@ -90,7 +90,9 @@ on ryzen and writes to `/datasets/highway-traffic`:
   `/retention.json` (flat retention-progress payload for dashboard widgets, e.g. a
   gethomepage `customapi` tile: `days`, `percent`, `segments`, `dataset_bytes`,
   `free_bytes`, `oldest_day`, `target_reached`), `/status` (house-styled status
-  page, meta-refresh 10 s).
+  page, meta-refresh 10 s). The footer shows the short image build id (`GIT_SHA`,
+  baked into the image as `CAPTURE_BUILD_ID`) and UTC build time
+  (`CAPTURE_BUILD_TIME`), so you can tell at a glance whether a new build is live.
 
 ## Secret scanning
 
