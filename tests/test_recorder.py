@@ -953,22 +953,21 @@ def test_reorient_mode_live_feedback_and_no_side_effects(tmp_path, monkeypatch):
         baselines = sorted((out / "guard" / "baselines").glob("*.jpg"))
         assert len(baselines) == 1
 
-        # Status page links into the mode.
+        # The reorient view is embedded in the status page (no separate URL).
         st = httpx.get(base + "/status")
-        assert 'href="/reorient"' in st.text
+        assert 'id="reorient-panel"' in st.text
+        assert "reorient-open" in st.text
+        assert 'id="reo-view"' in st.text and 'id="reo-blend"' in st.text
+        assert "landmarks" in st.text
+        assert 'href="/reorient"' not in st.text
+        old_url = httpx.get(base + "/reorient", follow_redirects=False)
+        assert old_url.status_code == 302
+        assert old_url.headers["location"] == "/status?reorient=1"
 
         # Enter reorient mode via the UI's POST.
         r = httpx.post(base + "/reorient/start")
         assert r.status_code == 200
         assert r.json()["active"] is True
-
-        # Page and static/JPEG endpoints exist.
-        page = httpx.get(base + "/reorient")
-        assert page.status_code == 200
-        assert "text/html" in page.headers["content-type"]
-        assert "reorient" in page.text.lower()
-        assert 'id="view"' in page.text and 'id="blend"' in page.text
-        assert "landmarks" in page.text
         bimg = httpx.get(base + "/reorient/baseline.jpg")
         assert bimg.status_code == 200
         assert bimg.headers["content-type"] == "image/jpeg"
